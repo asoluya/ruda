@@ -1,0 +1,558 @@
+:root {
+  --ruda-primary: #e8434a;
+  --ruda-on-primary: #ffffff;
+  --ruda-soft: #ffe9eb;
+  --ruda-canvas: #ffffff;
+  --ruda-surface: #ffffff;
+  --ruda-raised: #eef0f3;
+  --ruda-text: #202126;
+  --ruda-muted: #747780;
+  --ruda-line: #e4e6ea;
+  --ruda-frame: rgba(232, 67, 74, .26);
+  --ruda-shadow: rgba(26, 30, 38, .07);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ruda-primary: #ff6b73;
+    --ruda-on-primary: #2d090b;
+    --ruda-soft: #3a2225;
+    --ruda-canvas: #15171b;
+    --ruda-surface: #1d2026;
+    --ruda-raised: #292d34;
+    --ruda-text: #f2f3f5;
+    --ruda-muted: #aeb3bc;
+    --ruda-line: #343941;
+    --ruda-frame: rgba(255, 107, 115, .36);
+    --ruda-shadow: rgba(0, 0, 0, .24);
+  }
+}
+
+html,
+body {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  color: var(--ruda-text) !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  html,
+  body {
+    background-color: #15171b !important;
+  }
+}
+
+html[dark],
+html.dark,
+html.dark-mode,
+html[data-theme="dark"] {
+  --ruda-canvas: #15171b;
+  --ruda-surface: #1d2026;
+  --ruda-raised: #292d34;
+  --ruda-text: #f2f3f5;
+  --ruda-muted: #aeb3bc;
+  --ruda-line: #343941;
+  --ruda-frame: rgba(255, 107, 115, .36);
+  background-color: #15171b !important;
+}
+
+html[dark] body,
+html.dark body,
+html.dark-mode body,
+html[data-theme="dark"] body {
+  background-color: #15171b !important;
+}
+
+#global > .header-container:first-of-type > header.mask-paper {
+  background-color: var(--ruda-canvas) !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+}
+
+#global,
+.main-container,
+.main-content,
+.feeds-page,
+.search-page,
+.user-page,
+.notification-page {
+  background-color: transparent !important;
+}
+
+#global,
+#mfContainer,
+.feeds-page {
+  background-color: #ffffff !important;
+  background-image: none !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  #global,
+  #mfContainer,
+  .feeds-page {
+    background-color: #15171b !important;
+  }
+}
+
+html[dark] #global,
+html[dark] #mfContainer,
+html[dark] .feeds-page,
+html.dark #global,
+html.dark #mfContainer,
+html.dark .feeds-page,
+html.dark-mode #global,
+html.dark-mode #mfContainer,
+html.dark-mode .feeds-page,
+html[data-theme="dark"] #global,
+html[data-theme="dark"] #mfContainer,
+html[data-theme="dark"] .feeds-page {
+  background-color: #15171b !important;
+}
+
+#global > .header-container:first-of-type,
+#global > .header-container:first-of-type > header.mask-paper {
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 36px !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  align-items: center !important;
+  background: var(--ruda-canvas) !important;
+  border-bottom: 1px solid var(--ruda-line) !important;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, .02);
+}
+
+#global > .header-container:first-of-type {
+  position: sticky !important;
+  top: 0 !important;
+  z-index: 80 !important;
+}
+
+#global > .header-container:first-of-type > header.mask-paper > * {
+  align-self: center !important;
+}
+
+a#link-guide {
+  display: flex !important;
+  align-items: center !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+
+/* 顶部品牌位：三种模式，由 MainActivity 给 <html> 加类名切换
+ *   默认           → ruda 字标（跟随主题色）
+ *   .ruda-logo-tint     → 官方 logo 形状，用主题色填充（位图当遮罩）
+ *   .ruda-logo-official → 官方 logo 原色（完整恢复原状）
+ */
+img.header-logo {
+  display: none !important;
+}
+
+a:has(> img.header-logo)::after,
+a#link-guide::after {
+  content: "小红笺";
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  font-size: 20px !important;
+  font-weight: 800 !important;
+  font-style: normal !important;
+  letter-spacing: .2px !important;
+  line-height: 1 !important;
+  color: var(--ruda-primary) !important;
+  white-space: nowrap !important;
+  text-transform: none !important;
+}
+
+/* 官方 logo · 跟随主题色（基线）：显示站点位图，用 filter 把品牌红映射到主题色，
+   白字/透明区不受影响；theme 变化时 --ruda-logo-filter 重新计算 */
+html.ruda-logo-tint img.header-logo,
+html.ruda-logo-official img.header-logo {
+  display: inline-block !important;
+}
+
+html.ruda-logo-tint img.header-logo {
+  filter: var(--ruda-logo-filter, none) !important;
+}
+
+html.ruda-logo-tint a:has(> img.header-logo)::after,
+html.ruda-logo-tint a#link-guide::after,
+html.ruda-logo-official a:has(> img.header-logo)::after,
+html.ruda-logo-official a#link-guide::after {
+  content: none !important;
+}
+
+/* 精确配色：canvas 重上色成功（html.ruda-logo-color）后换成重绘的图，
+   颜色与主题色逐像素一致；失败则不出现这个类，仍走上面的 filter 方案 */
+html.ruda-logo-color img.header-logo {
+  display: none !important;
+}
+
+html.ruda-logo-color a:has(> img.header-logo)::after,
+html.ruda-logo-color a#link-guide::after {
+  content: "" !important;
+  display: inline-block !important;
+  width: var(--ruda-logo-w, 88px) !important;
+  height: var(--ruda-logo-h, 32px) !important;
+  background-image: var(--ruda-logo-img) !important;
+  background-repeat: no-repeat !important;
+  background-position: left center !important;
+  background-size: contain !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  vertical-align: middle !important;
+}
+
+/* 频道选中短条跟随主题色（站点用 --primary 着色）
+ * 注意：频道栏的选中态只允许出现「底部短条」。
+ * 站点另有 .active{background:var(--color-active-background)} 的胶囊底色，
+ * 这里把它压成透明，避免选中项变成一整块长方形的色块（1.6.16 修复）。 */
+.channel-container,
+#channel-container {
+  --primary: var(--ruda-primary) !important;
+  --color-primary-label: var(--ruda-primary) !important;
+  --color-active-background: transparent !important;
+}
+
+.channel .channel-content.active,
+.channel .channel-content.active:hover {
+  background-color: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+
+.channel .channel-content.active::after,
+.channel .channel-content.active::before {
+  background: var(--ruda-primary) !important;
+  background-image: none !important;
+}
+
+/* 运行时扫描出的红色短条（见 ruda_brand_sweep.js）
+ * 只改伪元素短条；元素本身只有在「纯色条」标记下才铺色，
+ * 文字类元素绝不铺底色（否则就是一个色块）。 */
+[data-ruda-bar]::after,
+[data-ruda-bar]::before {
+  background-color: var(--ruda-primary) !important;
+  background-image: none !important;
+}
+
+[data-ruda-bar="self"] {
+  background-color: var(--ruda-primary) !important;
+  background-image: none !important;
+  border-color: var(--ruda-primary) !important;
+}
+
+/* 笔记详情「关注」等描边按钮跟随主题色（站点把 #ff2e4d 写死在 .outlined 上） */
+.reds-button-new.outlined:not(.followed):not(.active):not(.disabled) {
+  color: var(--ruda-primary) !important;
+  border-color: var(--ruda-primary) !important;
+}
+
+.header-container .search-input,
+.header-container input,
+.search-layout__top input,
+.search-page input {
+  border-radius: 20px !important;
+  background: var(--ruda-raised) !important;
+  border-color: transparent !important;
+  color: var(--ruda-text) !important;
+}
+
+.header-container .search-input:hover,
+.header-container input:focus,
+.search-page input:focus {
+  border-color: var(--ruda-primary) !important;
+}
+
+.bottom-menu,
+.bottom-menu-ai,
+.bottom-menu-component,
+.app-info {
+  display: none !important;
+}
+
+section.note-item:has(.cover) {
+  overflow: hidden;
+  box-sizing: border-box !important;
+  border: 1px solid var(--ruda-frame) !important;
+  border-radius: 18px !important;
+  background: var(--ruda-surface) !important;
+  box-shadow: 0 3px 12px var(--ruda-shadow) !important;
+}
+section.note-item:not(:has(.cover)) {
+  box-sizing: border-box !important;
+  border: 1px solid var(--ruda-frame) !important;
+  border-radius: 18px !important;
+  background: var(--ruda-surface) !important;
+  box-shadow: 0 3px 12px var(--ruda-shadow) !important;
+}
+
+
+
+section.note-item .cover {
+  border-radius: 18px 18px 0 0 !important;
+  background: var(--ruda-raised) !important;
+}
+
+section.note-item .footer {
+  border-radius: 0 0 18px 18px !important;
+  background: var(--ruda-surface) !important;
+  border-top: 1px solid var(--ruda-frame) !important;
+  box-shadow: none !important;
+}
+
+section.note-item .footer .title,
+section.note-item .footer .title span {
+  color: var(--ruda-text) !important;
+}
+
+section.note-item .author-wrapper .name {
+  color: var(--ruda-muted) !important;
+}
+
+.user-page .user {
+  box-sizing: border-box;
+  border-radius: 22px !important;
+  background: linear-gradient(145deg, var(--ruda-soft), var(--ruda-surface)) !important;
+  box-shadow: inset 0 0 0 1px var(--ruda-frame), 0 3px 12px var(--ruda-shadow) !important;
+}
+
+.notification-page .tabs-content-container > .container,
+.notification-page .container:has(> .main > .info > .interaction-hint) {
+  box-sizing: border-box;
+  margin: 0 0 8px !important;
+  padding: 12px !important;
+  border-radius: 16px !important;
+  background: var(--ruda-surface) !important;
+  box-shadow: inset 0 0 0 1px var(--ruda-frame), 0 2px 8px var(--ruda-shadow) !important;
+}
+
+#noteContainer .note-content,
+#noteContainer .interact-container {
+  background: var(--ruda-surface) !important;
+  color: var(--ruda-text) !important;
+}
+
+#noteContainer #detail-title {
+  color: var(--ruda-text) !important;
+}
+
+.comments-container {
+  background: var(--ruda-canvas) !important;
+}
+
+/* 消息页不再为网页原顶栏重复预留空间。 */
+#global:has(.xhs-im-page),
+.main-container:has(.xhs-im-page),
+.main-content:has(.xhs-im-page),
+.xhs-im-page,
+.xhs-im-view,
+.xhs-im-conv-list {
+  margin-top: 0 !important;
+  padding-top: 0 !important;
+}
+
+.xhs-im-page {
+  box-sizing: border-box !important;
+  height: calc(100vh - 36px) !important;
+  min-height: 0 !important;
+}
+
+/* 消息列表自带的空标题栏会形成一段无内容留白。 */
+.xhs-im-conv-list__title-bar {
+  display: none !important;
+}
+
+.xhs-im-conv-list__scroll {
+  padding-top: 6px !important;
+}
+
+/* 点点页面使用原生底栏，不再为站点 AI 底栏预留空间。 */
+.xhs-ai-chat-page,
+.xhs-ai-chat-page-main,
+.ai-chat-welcome {
+  box-sizing: border-box !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.bottom-menu-ai {
+  display: none !important;
+}
+
+.parent-comment {
+  box-sizing: border-box;
+  margin-bottom: 8px !important;
+  padding: 10px !important;
+  border-radius: 15px !important;
+  background: var(--ruda-surface) !important;
+  box-shadow: inset 0 0 0 1px var(--ruda-frame) !important;
+}
+
+html.ruda-scroll-header-hidden
+  #global > .header-container:first-of-type,
+html.ruda-scroll-header-hidden
+  #global > .header-container:first-of-type > header.mask-paper {
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* 设置菜单中的网页专属入口在 WebView 中无意义，统一屏蔽。 */
+#MINI-access-keyboard,
+#MINI-access-browser-extension,
+#MINI-access-desktop,
+#MINI-access-min-window,
+#small-more-info .menu-item[data-name="业务合作"] {
+  display: none !important;
+}
+
+#small-more-info .group-wrapper[data-name="访问方式"] {
+  display: none !important;
+}
+
+@media (max-width: 760px) {
+  .main-container,
+  .main-content,
+  .feeds-page,
+  #exploreFeeds {
+    max-width: 100vw !important;
+    margin-left: 0 !important;
+  }
+
+  .side-bar,
+  .sidebar-container,
+  .sidebar-wrapper {
+    display: none !important;
+  }
+
+  section.note-item:has(.cover) {
+    border-radius: 16px !important;
+  }
+
+  section.note-item .cover {
+    border-radius: 16px 16px 0 0 !important;
+  }
+
+  section.note-item .footer {
+    border-radius: 0 0 16px 16px !important;
+  }
+}
+
+/* Selective Liquid Glass treatment for the WebView shell. The RUDA page and
+   note cards remain opaque so photos, text and scrolling stay crisp. */
+:root {
+  --ruda-glass-tint: rgba(255, 255, 255, .76);
+  --ruda-glass-edge: rgba(255, 255, 255, .78);
+  --ruda-glass-specular: rgba(255, 255, 255, .56);
+  --ruda-glass-shadow: rgba(24, 30, 42, .12);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ruda-glass-tint: rgba(27, 30, 37, .78);
+    --ruda-glass-edge: rgba(255, 255, 255, .20);
+    --ruda-glass-specular: rgba(255, 255, 255, .13);
+    --ruda-glass-shadow: rgba(0, 0, 0, .28);
+  }
+}
+
+html[dark],
+html.dark,
+html.dark-mode,
+html[data-theme="dark"] {
+  --ruda-glass-tint: rgba(27, 30, 37, .80);
+  --ruda-glass-edge: rgba(255, 255, 255, .20);
+  --ruda-glass-specular: rgba(255, 255, 255, .13);
+  --ruda-glass-shadow: rgba(0, 0, 0, .30);
+}
+
+/* The fixed/sticky site header is the intentional glass surface. */
+#global > .header-container:first-of-type,
+#global > .header-container:first-of-type > header.mask-paper {
+  background: var(--ruda-glass-tint) !important;
+  background-image: linear-gradient(115deg,
+      var(--ruda-glass-specular) 0%,
+      rgba(255, 255, 255, .08) 38%,
+      transparent 72%) !important;
+  border-bottom: 1px solid var(--ruda-glass-edge) !important;
+  box-shadow: 0 5px 20px var(--ruda-glass-shadow),
+      inset 0 1px 0 rgba(255, 255, 255, .52) !important;
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  #global > .header-container:first-of-type,
+  #global > .header-container:first-of-type > header.mask-paper {
+    -webkit-backdrop-filter: blur(16px) saturate(1.35) !important;
+    backdrop-filter: blur(16px) saturate(1.35) !important;
+  }
+}
+
+/* Small controls and transient surfaces receive restrained edge lighting;
+   feed cards and image-bearing content are intentionally excluded. */
+.header-container .search-input,
+.header-container input,
+.search-layout__top input,
+.search-page input,
+.reds-button-new.outlined:not(.followed):not(.active):not(.disabled),
+[role="dialog"],
+[role="menu"],
+.popover,
+.popover-content {
+  transition: transform 220ms cubic-bezier(.2, .8, .2, 1),
+      box-shadow 220ms ease, border-color 180ms ease,
+      background-color 180ms ease !important;
+}
+
+.reds-button-new.outlined:not(.followed):not(.active):not(.disabled) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .62),
+      0 2px 8px var(--ruda-glass-shadow) !important;
+}
+
+.reds-button-new.outlined:not(.followed):not(.active):not(.disabled):active,
+.header-container button:active,
+.header-container a:active,
+.channel .channel-content:active {
+  transform: scale(.97);
+  transition-duration: 100ms !important;
+}
+
+.header-container .search-input:focus-within,
+.header-container input:focus,
+.search-page input:focus {
+  box-shadow: 0 0 0 3px var(--ruda-frame),
+      inset 0 1px 0 rgba(255, 255, 255, .58) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reds-button-new.outlined,
+  .header-container button,
+  .header-container a,
+  .channel .channel-content,
+  .header-container input,
+  .search-page input,
+  [role="dialog"],
+  [role="menu"],
+  .popover,
+  .popover-content {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
