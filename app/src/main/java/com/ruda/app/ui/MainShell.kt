@@ -207,7 +207,7 @@ private fun rudaBottomBar(
                             chromaticAberration = true
                         )
                     },
-                    highlight = { Highlight.Default.copy(alpha = 1f) },
+                    highlight = { Highlight.Plain.copy(alpha = 0.55f) },
                     shadow = { Shadow(radius = 24.dp, color = Color.Black.copy(alpha = 0.12f)) },
                     innerShadow = { InnerShadow(radius = 8.dp) },
                     onDrawSurface = {
@@ -354,7 +354,7 @@ private fun rudaGlassBall(
                         blur(8.dp.toPx())
                         lens(18.dp.toPx(), 26.dp.toPx(), chromaticAberration = true)
                     },
-                    highlight = { Highlight.Default.copy(alpha = 1f) },
+                    highlight = { Highlight.Plain.copy(alpha = 0.55f) },
                     shadow = { Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.14f)) },
                     innerShadow = { InnerShadow(radius = 6.dp) },
                     onDrawSurface = { drawRect(colors.glassSurface.copy(alpha = 0.36f)) }

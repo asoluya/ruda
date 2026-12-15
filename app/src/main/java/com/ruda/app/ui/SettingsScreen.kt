@@ -189,7 +189,7 @@ internal fun rudaGlassPanel(
                 blur(10.dp.toPx())
                 lens(12.dp.toPx(), 18.dp.toPx(), chromaticAberration = true)
             },
-            highlight = { Highlight.Default },
+            highlight = { Highlight.Plain.copy(alpha = 0.55f) },
             onDrawSurface = { drawRect(colors.glassSurface) }
         ),
         content = content
