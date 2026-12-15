@@ -175,6 +175,13 @@ import androidx.compose.ui.platform.ComposeView;
                    把「发送中…/正在打开登录框…」挂到短信都到了。 */
                 private boolean loginSendClicked;
                 private long loginSendClickedAt;
+                /* 提交代点时刻与登录接口诊断：点完 3 秒内不许
+                   退闸门候选验证（登录请求还在飞就验 user/me
+                   必 guest=true，还会 loadUrl 打断会话建立）；
+                   net 诊断截 login/sms 接口路径+状态码+业务码
+                   回写原生页，区分没真提交/被官方拒。 */
+                private long loginSubmitClickedAt;
+                private String loginNetDiag = "";
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
@@ -726,6 +733,17 @@ import androidx.compose.ui.platform.ComposeView;
                             && !this.loginSubmitPending) {
                         return false;
                     }
+                    /* 提交代点后 3 秒宽限：登录请求还在飞、cookie
+                       未换发时 loginUi 先消失触发候选验证，桥页
+                       user/me 必 guest=true，报错后 loadUrl(/login)
+                       还会打断会话建立。没点到（填阶段）更不许退。 */
+                    if (this.loginSubmitPending
+                            && (this.loginSubmitClickedAt == 0L
+                            || System.currentTimeMillis()
+                                    - this.loginSubmitClickedAt
+                                    < 3000L)) {
+                        return false;
+                    }
                     if (this.loginQrAwaiting
                             && !this.loginSubmitPending) {
                         this.loginQrNoUiPolls++;
@@ -938,6 +956,29 @@ import androidx.compose.ui.platform.ComposeView;
                         }
                         return;
                     }
+                    /* 登录接口已回 success/code=0 却 guest=true：
+                       cookie 还没传播到桥页，再验一次，不直接报错
+                       把已登录会话打回登录页。 */
+                    if (diag.startsWith("guest=true")
+                            && this.loginVerifyRetries < 1
+                            && this.activityResumed
+                            && (this.loginNetDiag.contains("success=true")
+                            || this.loginNetDiag.contains("code=0"))) {
+                        this.loginVerifyRetries++;
+                        AppLog.i("Login",
+                                "guest but login api ok, reverify: "
+                                + this.loginNetDiag);
+                        if (this.webView != null) {
+                            this.webView.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    MainActivity.this
+                                            .requestLoginVerify();
+                                }
+                            }, 2000L);
+                        }
+                        return;
+                    }
                     this.loginVerifyRetries = 0;
                     boolean guest = diag.startsWith("guest=true");
                     if (guest) {
@@ -960,9 +1001,10 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginState.setSubmitting(false);
                     this.loginState.setSending(false);
                     this.loginState.setStatus("");
-                    this.loginState.setError(guest
+                    this.loginState.setError((guest
                             ? "登录未生效（仍是游客状态），请重新获取验证码登录，或点下方网页登录"
-                            : "登录确认超时，请重试或点下方网页登录");
+                            : "登录确认超时，请重试或点下方网页登录")
+                            + loginDiagSuffix());
                     AppLog.i("Login", "verify failed, stay gate: "
                             + diag);
                     /* 网页兜底登录同样没生效时切回原生登录页
@@ -990,6 +1032,8 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginVerifyRetries = 0;
                     this.loginVerifyFailedFp = "";
                     this.loginSubmitBaselineFp = "";
+                    this.loginSubmitClickedAt = 0L;
+                    this.loginNetDiag = "";
                     this.loginState.reset();
                 }
 
@@ -1169,7 +1213,77 @@ import androidx.compose.ui.platform.ComposeView;
                         + "var area=r.width*r.height;"
                         + "if(rank<bestRank||(rank===bestRank&&area<bestArea))"
                         + "{bestRank=rank;bestArea=area;best=e;}}"
-                        + "if(best){clickEl(best);return true;}return false;}";
+                        + "if(best){clickEl(best);return true;}return false;}"
+                        /* 登录接口诊断钩子：只记路径（去 query）+
+                           HTTP 状态+业务 code/success/msg，不记
+                           token/手机号/验证码。fetch 与 XHR 双挂，
+                           官方 axios 走哪条都截得到。 */
+                        + "function installLoginNetHook(){"
+                        + "if(window.__rudaLoginNetHooked)return;"
+                        + "window.__rudaLoginNetHooked=1;"
+                        + "window.__rudaLoginNet=window.__rudaLoginNet||[];"
+                        + "function rec(u,st,txt){try{var p='';"
+                        + "try{p=new URL(u,location.href).pathname;}"
+                        + "catch(e){p=String(u||'').split('?')[0];}"
+                        + "if(!/login|sms|captcha|verification/i.test(p))return;"
+                        + "var extra='';try{var j=JSON.parse(txt||'');"
+                        + "if(j&&typeof j==='object'){extra=' code='"
+                        + "+(j.code!==undefined?j.code:'?')+' success='"
+                        + "+(j.success!==undefined?j.success:'?')"
+                        + "+(j.msg?' msg='+String(j.msg).slice(0,40):'');}}catch(e){}"
+                        + "window.__rudaLoginNet.push(p+' HTTP '+st+extra);"
+                        + "if(window.__rudaLoginNet.length>8)"
+                        + "window.__rudaLoginNet.shift();}catch(e){}}"
+                        + "var of=window.fetch;"
+                        + "if(of){window.fetch=function(){var a=arguments;"
+                        + "var u=(a[0]&&a[0].url)||a[0]||'';"
+                        + "return of.apply(this,a).then(function(r){"
+                        + "try{r.clone().text().then(function(t){"
+                        + "rec(u,r.status,t);});}catch(e){rec(u,r.status,'');}"
+                        + "return r;},function(err){rec(u,0,'');throw err;});};}"
+                        + "var xo=XMLHttpRequest.prototype.open;"
+                        + "var xs=XMLHttpRequest.prototype.send;"
+                        + "XMLHttpRequest.prototype.open=function(m,u){"
+                        + "this.__rudaUrl=u;return xo.apply(this,arguments);};"
+                        + "XMLHttpRequest.prototype.send=function(){var x=this;"
+                        + "x.addEventListener('loadend',function(){try{"
+                        + "rec(x.__rudaUrl||'',x.status,x.responseText||'');"
+                        + "}catch(e){}});return xs.apply(this,arguments);};}"
+                        + "function loginNetDiag(){"
+                        + "return (window.__rudaLoginNet||[]).join(' | ');}"
+                        /* 协议勾选状态：无 checkbox 返回 -1（自定义勾选框）。 */
+                        + "function agreeChecked(){"
+                        + "var cs=document.querySelectorAll('input[type=checkbox]');"
+                        + "var found=false;"
+                        + "for(var i=0;i<cs.length;i++){var box=ancestor(cs[i],4);"
+                        + "var bt=box?(box.textContent||''):'';"
+                        + "if(bt.indexOf('协议')<0&&bt.indexOf('同意')<0"
+                        + "&&bt.indexOf('隐私')<0)continue;"
+                        + "found=true;if(cs[i].checked)return 1;}"
+                        + "return found?0:-1;}"
+                        /* 提交钮定位：只在验证码框祖先容器内找精确
+                           「登录」，取面积最大者（提交钮本体）。
+                           旧 findBtn 取最小面积，会点中顶栏「登录」
+                           入口或钮内 span，且不查禁用，点了没反应
+                           还回报 ok。 */
+                        + "function findSubmitBtn(cin){"
+                        + "var scopes=[ancestor(cin,6),ancestor(cin,8),"
+                        + "ancestor(cin,10),document];"
+                        + "for(var s=0;s<scopes.length;s++){var root=scopes[s];"
+                        + "if(!root)continue;"
+                        + "var els=root.querySelectorAll('button,[role=button],"
+                        + "div,span,a,input[type=submit]');"
+                        + "var best=null,bestArea=0;"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];"
+                        + "if(!vis(e)||isAgreeLink(e))continue;"
+                        + "var t=norm(e.textContent||e.value||'');"
+                        + "if(t!=='登录'&&t!=='立即登录')continue;"
+                        + "var r=e.getBoundingClientRect();"
+                        + "if(r.width<60||r.height<24)continue;"
+                        + "var area=r.width*r.height;"
+                        + "if(area>bestArea){bestArea=area;best=e;}}"
+                        + "if(best)return best;}"
+                        + "return null;}";
 
                 private void nativeLoginSendCode(String phone) {
                     if (this.webView == null) return;
@@ -1249,6 +1363,7 @@ import androidx.compose.ui.platform.ComposeView;
                         }
                     }, 3500L);
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
+                            + "installLoginNetHook();"
                             + "var attemptNo=" + attempt + ";"
                             + "var wasClicked="
                             + (this.loginSendClicked ? 1 : 0) + ";"
@@ -1397,6 +1512,8 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginQrNoUiPolls = 0;
                     this.loginCodeAwaiting = false;
                     this.loginSubmitPending = true;
+                    this.loginSubmitClickedAt = 0L;
+                    this.loginNetDiag = "";
                     this.loginState.setSubmitting(true);
                     this.loginState.setError("");
                     this.loginState.setStatus("登录中…");
@@ -1456,7 +1573,14 @@ import androidx.compose.ui.platform.ComposeView;
                             }
                         }
                     }, 3500L);
+                    /* 两阶段提交：先填+勾+挂 net 钩子，隔 700ms
+                       等 React 状态刷新（按钮禁用态更新）再点。
+                       旧版同 tick 填完立刻 btn.click()，官方钮
+                       还处禁用闭包，点击被吞且不查禁用直接报 ok，
+                       登录请求根本没发，验证必 guest=true。 */
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
+                            + "installLoginNetHook();"
+                            + "window.__rudaLoginNet=[];"
                             + "if(!findPhoneInput())"
                             + "switchTab(['手机号登录','验证码登录','短信登录']);"
                             + "var inp=findPhoneInput();"
@@ -1465,11 +1589,13 @@ import androidx.compose.ui.platform.ComposeView;
                             + "return JSON.stringify({ok:0,retry:1,noBox:1,"
                             + "msg:'登录框未就绪，稍后再试'});}"
                             + "agree();setVal(inp," + JSONObject.quote(phone) + ");"
-                            + "setVal(cin," + JSONObject.quote(code) + ");"
-                            + "var root=cin;for(var k=0;k<8&&root.parentElement;k++)root=root.parentElement;"
-                            + "var btn=findBtn(['登录'],root)||findBtn(['登录']);"
-                            + "if(!btn)return JSON.stringify({ok:0,msg:'未找到登录按钮'});"
-                            + "btn.click();return JSON.stringify({ok:1});"
+                            + "setVal(cin," + JSONObject.quote(code) + ");agree();"
+                            + "var btn=findSubmitBtn(cin);"
+                            + "return JSON.stringify({ok:1,filled:1,"
+                            + "pv:(inp.value||'').length,"
+                            + "cv:(cin.value||'').length,"
+                            + "ag:agreeChecked(),"
+                            + "bd:btn?(btnDisabled(btn)?1:0):-1});"
                             + "}catch(e){return JSON.stringify({ok:0,msg:String(e)});}})();";
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
@@ -1519,6 +1645,27 @@ import androidx.compose.ui.platform.ComposeView;
                                         "登录框未打开，请点下方网页登录");
                                 return;
                             }
+                            if (o != null && o.optInt("filled") == 1) {
+                                AppLog.i("Login", "submit filled pv="
+                                        + o.optInt("pv") + " cv="
+                                        + o.optInt("cv") + " ag="
+                                        + o.optInt("ag") + " btnDisabled="
+                                        + o.optInt("bd"));
+                                if (MainActivity.this.webView != null) {
+                                    MainActivity.this.webView
+                                            .postDelayed(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    MainActivity.this
+                                                            .nativeLoginSubmitClick(
+                                                                    phone,
+                                                                    code,
+                                                                    gen, 0);
+                                                }
+                                            }, 700L);
+                                }
+                                return;
+                            }
                             MainActivity.this.loginSubmitGen++;
                             MainActivity.this.loginState.setStatus("登录中…");
                             handleLoginJsResult(value, false);
@@ -1556,9 +1703,149 @@ import androidx.compose.ui.platform.ComposeView;
                                                 MainActivity.this.loginState
                                                         .setStatus("");
                                                 MainActivity.this.loginState
-                                                        .setError("登录无响应，请重试或点下方网页登录");
+                                                        .setError("登录无响应，请重试或点下方网页登录"
+                                                                + MainActivity.this
+                                                                        .loginDiagSuffix());
                                             }
                                         }, 12000L);
+                            }
+                        }
+                    });
+                }
+
+                /* 诊断后缀：登录接口截获回写原生页。空记录本身
+                   就是结论——代点没真发出登录请求。 */
+                private String loginDiagSuffix() {
+                    return "\n诊断："
+                            + (this.loginNetDiag.isEmpty()
+                                    ? "无登录请求记录（代点未真提交）"
+                                    : this.loginNetDiag);
+                }
+
+                /* 提交第二阶段：等 React 状态刷新后定位提交钮，
+                   禁用则清码重填+重勾再等，启用才 clickEl。
+                   旧版不查禁用同 tick 点，请求没发还报 ok。 */
+                private void nativeLoginSubmitClick(final String phone,
+                        final String code, final int gen,
+                        final int clickTry) {
+                    if (gen != this.loginSubmitGen || this.webView == null
+                            || !this.loginGateActive) {
+                        return;
+                    }
+                    String js = "(function(){try{" + LOGIN_JS_HELPERS
+                            + "installLoginNetHook();"
+                            + "var inp=findPhoneInput();"
+                            + "var cin=findCodeInput();"
+                            + "if(!inp||!cin)return JSON.stringify("
+                            + "{ok:0,msg:'登录框已消失'});"
+                            + "if((inp.value||'')!==" + JSONObject.quote(phone)
+                            + ")setVal(inp," + JSONObject.quote(phone) + ");"
+                            + "if((cin.value||'')!==" + JSONObject.quote(code)
+                            + ")setVal(cin," + JSONObject.quote(code) + ");"
+                            + "agree();"
+                            + "var btn=findSubmitBtn(cin);"
+                            + "if(!btn)return JSON.stringify({ok:0,"
+                            + "msg:'未找到登录按钮',cv:(cin.value||'').length,"
+                            + "ag:agreeChecked()});"
+                            + "if(btnDisabled(btn)){"
+                            + "setVal(cin,'');setVal(cin,"
+                            + JSONObject.quote(code) + ");agree();"
+                            + "return JSON.stringify({ok:0,retryClick:1,"
+                            + "bd:1,cv:(cin.value||'').length,"
+                            + "ag:agreeChecked()});}"
+                            + "clickEl(btn);"
+                            + "return JSON.stringify({ok:1,clicked:1,"
+                            + "cv:(cin.value||'').length,"
+                            + "ag:agreeChecked(),bd:0});"
+                            + "}catch(e){return JSON.stringify({ok:0,"
+                            + "msg:String(e)});}})();";
+                    this.webView.evaluateJavascript(js,
+                            new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            if (gen != MainActivity.this
+                                    .loginSubmitGen) return;
+                            JSONObject o = parseJsJson(value);
+                            if (o != null
+                                    && o.optInt("retryClick") == 1) {
+                                AppLog.i("Login",
+                                        "submit btn still disabled try="
+                                        + clickTry + " cv="
+                                        + o.optInt("cv") + " ag="
+                                        + o.optInt("ag"));
+                                if (clickTry < 2
+                                        && MainActivity.this.webView
+                                                != null) {
+                                    MainActivity.this.webView
+                                            .postDelayed(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    MainActivity.this
+                                                            .nativeLoginSubmitClick(
+                                                                    phone,
+                                                                    code,
+                                                                    gen,
+                                                                    clickTry
+                                                                            + 1);
+                                                }
+                                            }, 700L);
+                                } else {
+                                    MainActivity.this.loginSubmitGen++;
+                                    MainActivity.this
+                                            .loginSubmitPending = false;
+                                    MainActivity.this
+                                            .loginCodeAwaiting = true;
+                                    MainActivity.this.loginState
+                                            .setSubmitting(false);
+                                    MainActivity.this.loginState
+                                            .setStatus("");
+                                    MainActivity.this.loginState
+                                            .setError("官方登录按钮未启用"
+                                                    + "（验证码/协议未被识别，cv="
+                                                    + o.optInt("cv")
+                                                    + " ag="
+                                                    + o.optInt("ag")
+                                                    + "），请点下方网页登录");
+                                }
+                                return;
+                            }
+                            if (o == null || o.optInt("clicked") != 1) {
+                                MainActivity.this.loginSubmitGen++;
+                                MainActivity.this.loginSubmitPending
+                                        = false;
+                                MainActivity.this.loginCodeAwaiting
+                                        = true;
+                                MainActivity.this.loginState
+                                        .setSubmitting(false);
+                                MainActivity.this.loginState
+                                        .setStatus("");
+                                MainActivity.this.loginState.setError(
+                                        (o == null ? "登录页未就绪"
+                                                : o.optString("msg",
+                                                        "登录点击失败"))
+                                                + MainActivity.this
+                                                        .loginDiagSuffix());
+                                return;
+                            }
+                            MainActivity.this.loginSubmitClickedAt =
+                                    System.currentTimeMillis();
+                            AppLog.i("Login", "submit clicked cv="
+                                    + o.optInt("cv") + " ag="
+                                    + o.optInt("ag"));
+                            MainActivity.this.loginState
+                                    .setStatus("登录中…");
+                            if (MainActivity.this.webView != null) {
+                                for (long d : new long[]{1600L, 4000L,
+                                        8000L}) {
+                                    MainActivity.this.webView
+                                            .postDelayed(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    MainActivity.this
+                                                            .probeLoginError();
+                                                }
+                                            }, d);
+                                }
                             }
                         }
                     });
@@ -1571,11 +1858,14 @@ import androidx.compose.ui.platform.ComposeView;
                             + "var t=pageText();if(captcha(t))return JSON.stringify({captcha:1});"
                             + "var ui=(t.indexOf('扫码登录')>=0||t.indexOf('手机号登录')>=0"
                             + "||t.indexOf('验证码登录')>=0||t.indexOf('扫一扫')>=0||t.indexOf('二维码已失效')>=0)?1:0;"
+                            + "var net=loginNetDiag();"
                             + "var errs=['验证码错误','验证码不正确','验证码已过期','手机号格式','操作频繁',"
-                            + "'发送频繁','账号异常','登录失败','网络异常'];"
+                            + "'发送频繁','账号异常','登录失败','网络异常','请先同意','请阅读并同意',"
+                            + "'同意协议','验证码不能为空','请输入验证码','请输入手机号',"
+                            + "'登录过于频繁','请求过于频繁','系统繁忙','稍后再试'];"
                             + "for(var i=0;i<errs.length;i++){if(t.indexOf(errs[i])>=0)"
-                            + "return JSON.stringify({msg:errs[i],loginUi:ui,url:location.pathname});}"
-                            + "return JSON.stringify({loginUi:ui,url:location.pathname});}"
+                            + "return JSON.stringify({msg:errs[i],loginUi:ui,url:location.pathname,net:net});}"
+                            + "return JSON.stringify({loginUi:ui,url:location.pathname,net:net});}"
                             + "catch(e){return JSON.stringify({loginUi:1});}})();";
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
@@ -1589,6 +1879,13 @@ import androidx.compose.ui.platform.ComposeView;
                             }
                             JSONObject o = parseJsJson(value);
                             if (o == null) return;
+                            String net = o.optString("net", "");
+                            if (!net.isEmpty()
+                                    && !net.equals(MainActivity.this
+                                            .loginNetDiag)) {
+                                MainActivity.this.loginNetDiag = net;
+                                AppLog.i("Login", "login net: " + net);
+                            }
                             if (o.optInt("loginUi") == 1) {
                                 MainActivity.this.loginUiSeen = true;
                                 MainActivity.this.loginQrNoUiPolls = 0;
@@ -1627,7 +1924,10 @@ import androidx.compose.ui.platform.ComposeView;
                                 MainActivity.this.loginState.setSubmitting(false);
                                 MainActivity.this.loginState.setSending(false);
                                 MainActivity.this.loginState.setStatus("");
-                                MainActivity.this.loginState.setError(o.optString("msg"));
+                                MainActivity.this.loginState.setError(
+                                        o.optString("msg")
+                                                + MainActivity.this
+                                                        .loginDiagSuffix());
                             }
                         }
                     });
