@@ -157,6 +157,9 @@ class NativeShellState {
     // 原生层是否正在显示（Java updateNativeVisibility 同步）：
     // 全局预加载只在原生模式显示时启动，网页模式不抢桥。
     var nativeShown by mutableStateOf(false)
+    // 登录成功代次：退闸门时 Java 侧递增，原生层据此整桥重置并
+    // 强制重拉发现流（桥页游客态/旧 waiter 不清则永远获取中）。
+    var loginEpoch by mutableStateOf(0)
 }
 
 // 发现页默认且固定推荐流，不再提供频道选择。
@@ -265,8 +268,24 @@ private fun NativeRoot(
     // 用户操作时队列自动让路（api 内部判定）。
     LaunchedEffect(state.nativeShown) {
         if (state.nativeShown) {
+            // 原生层真正显示才启动桥页加载：闸门期加载的是游客页。
+            bridge.ensureStarted()
             api.preloadAll(activity) {
                 state.nativeShown && state.route == "HOME" && detailNote == null
+            }
+        }
+    }
+    // 登录成功：整桥以登录态重置（清游客截获/作废旧 waiter/重载
+    // explore），预加载标记清零后由上面效应在下次显示时重跑；
+    // 发现流重拉在 FeedScreen 按同一代次触发。
+    LaunchedEffect(state.loginEpoch) {
+        if (state.loginEpoch > 0) {
+            api.resetForLogin()
+            if (state.nativeShown) {
+                api.preloadAll(activity) {
+                    state.nativeShown && state.route == "HOME" &&
+                        detailNote == null
+                }
             }
         }
     }
@@ -370,13 +389,11 @@ private fun FeedScreen(
     val colors = rudaPageColors(false, state.brandColor)
     // 关注/发现/同城三流原生切换，全部劫持官方响应，不跳网页。
     var feedTab by remember { mutableStateOf("发现") }
-    // 设计稿频道胶囊：推荐/旅行/美食/家居/探店/护肤/穿搭/数码，
-    // 点频道走官方页频道点击截获，缓存按频道 category 分开。
-    var channelCategory by remember { mutableStateOf(RECOMMEND_CATEGORY) }
+    // 频道胶囊排已去除：发现页默认且固定推荐流，缓存恒用推荐 category。
     fun cacheKey(tab: String = feedTab): String = when (tab) {
         "关注" -> "feed_follow"
         "同城" -> "feed_nearby"
-        else -> channelCategory
+        else -> RECOMMEND_CATEGORY
     }
     // 先渲染持久缓存（最近一屏）；有缓存就不自动刷新，手动刷成功再替换。
     val initialCache = remember { FeedCache.load(activity, RECOMMEND_CATEGORY) }
@@ -467,7 +484,7 @@ private fun FeedScreen(
             "关注" -> api.followFeed(refresh, onResult)
             "同城" -> api.nearbyFeed(refresh, onResult)
             else -> api.homeFeed(
-                category = channelCategory,
+                category = RECOMMEND_CATEGORY,
                 cursorScore = if (refresh) "" else cursor,
                 noteIndex = if (refresh) 0 else notes.size,
                 refresh = refresh,
@@ -476,12 +493,21 @@ private fun FeedScreen(
         }
     }
 
-    LaunchedEffect(feedTab, channelCategory) {
+    LaunchedEffect(feedTab, state.nativeShown) {
         if (cacheKeyApplied != cacheKey()) applyCacheKey(cacheKey())
         // 禁止自动刷新：进页/详情返回/切回只用缓存，哪怕缓存已过期也不后台刷；
         // 只有从没刷到过（无缓存）才首次加载，其余只认手动下拉/点刷新/重试点。
-        if (notes.isEmpty()) {
+        // 闸门期原生层 GONE 不加载：游客态劫持只会截到登录框请求，
+        // waiter 还会把 ssrUsed/缓冲耗掉，登录后反而拉不到。
+        if (state.nativeShown && notes.isEmpty()) {
             load(refresh = true)
+        }
+    }
+    // 登录成功强制重拉：旧 waiter 被整桥重置作废后 loading 清零，
+    // 在途时排队等它失败回调再拉，不与重置抢跑。
+    LaunchedEffect(state.loginEpoch) {
+        if (state.loginEpoch > 0 && notes.isEmpty()) {
+            if (loading) queuedRefresh = true else load(refresh = true)
         }
     }
 
@@ -538,7 +564,7 @@ private fun FeedScreen(
     // 发现页无频道排顶栏更矮，内容上移不留白；关注/同城有副标题行保持原高。
     // 沉浸式：内容延伸到状态栏下，顶栏与内容顶部另加状态栏安全距。
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val contentTopPadding = (if (feedTab == "发现") 108.dp else 72.dp) + statusTopPadding
+    val contentTopPadding = (if (feedTab == "发现") 62.dp else 72.dp) + statusTopPadding
     // 接近底部自动续翻。
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -661,48 +687,9 @@ private fun FeedScreen(
                     SearchGlyph()
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            if (feedTab == "发现") {
-                // 三排：频道胶囊，选中红色实心。
-                val channels = listOf(
-                    "推荐" to RECOMMEND_CATEGORY,
-                    "旅行" to "homefeed.travel_v3",
-                    "美食" to "homefeed.food_v3",
-                    "家居" to "homefeed.home_v3",
-                    "探店" to "homefeed.shop_v3",
-                    "护肤" to "homefeed.beauty_v3",
-                    "穿搭" to "homefeed.fashion_v3",
-                    "数码" to "homefeed.digital_v3"
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(channels) { (label, category) ->
-                        val selected = category == channelCategory
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(19.dp))
-                                .background(if (selected) colors.brand else Color.White)
-                                .clickable {
-                                    Haptics.play(activity, Haptics.TAP)
-                                    if (selected) {
-                                        load(refresh = true)
-                                    } else {
-                                        applyCacheKey(category)
-                                        channelCategory = category
-                                    }
-                                }
-                                .padding(horizontal = 18.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (selected) Color.White else colors.secondaryText,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
-                    }
-                }
-            } else {
+            // 频道排已去除：发现页固定推荐流，只留顶栏单排。
+            if (feedTab != "发现") {
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (feedTab == "关注") "关注的人的最新笔记" else "附近的笔记（需要定位）",

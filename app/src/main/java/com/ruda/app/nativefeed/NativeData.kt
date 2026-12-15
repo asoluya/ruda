@@ -630,6 +630,11 @@ class SignBridge(context: Context) {
     // 先等的那个（常因 SSR 直出不发请求）堵死后面的评论直到超时。
     private val actives = ArrayList<Waiter>()
     private var destroyed = false
+    // 桥页是否已启动加载：未登录时原生层 GONE，桥在 onCreate 就以
+    // 游客身份加载 explore 会弹登录框发 qrcode/create、永不发
+    // homefeed，且登录后页面仍停在游客态。改为原生层真正显示/
+    // 登录重置后才加载，加载时 cookie 已是登录态。
+    private var started = false
     private var captureSeq = 0
     private var ssrUsed = false
     // 当前隐藏页位置：explore 或 detail:<noteId>，决定触发动作。
@@ -803,8 +808,41 @@ class SignBridge(context: Context) {
                 }
             }
         }
-        stage("桥启动 route=hijack 加载 explore…")
-        webView.loadUrl("https://www.xiaohongshu.com/explore")
+        stage("桥已就绪 route=hijack 等原生层显示后加载 explore")
+    }
+
+    // 原生层首次显示（已登录直进）才真正加载官方页：此前加载的
+    // 是游客页（登录框+qrcode 请求），截获全是登录流程噪声。
+    fun ensureStarted() {
+        main.post {
+            if (destroyed || started) return@post
+            started = true
+            stage("桥启动 route=hijack 加载 explore…")
+            webView.loadUrl("https://www.xiaohongshu.com/explore")
+        }
+    }
+
+    // 登录成功后整桥重置：清游客期截获缓冲/诊断路径、作废在途
+    // waiter（回调失败让 UI 清 loading 并排队重拉）、cookie 落盘后
+    // 以登录态重新加载 explore。旧版退闸门只重载主 WebView，桥页
+    // 停在游客登录框，点频道/滚动都不发 homefeed，所有页面干等。
+    fun resetForLogin() {
+        main.post {
+            if (destroyed) return@post
+            captures.clear()
+            discoveredPaths.clear()
+            ssrUsed = false
+            pageTag = "explore"
+            started = true
+            CookieManager.getInstance().flush()
+            actives.toList().forEach {
+                finishWaiter(it, Result.failure(NativeApiException(
+                    NativeErrorKind.LOGIN, "session-reset", "登录后重置劫持桥")))
+            }
+            stage("登录后重置劫持桥 route=hijack 加载 explore…")
+            webView.stopLoading()
+            webView.loadUrl("https://www.xiaohongshu.com/explore")
+        }
     }
 
     // 等待一条官方响应：先查未消费缓冲，命中直接回；否则执行 trigger
@@ -820,6 +858,7 @@ class SignBridge(context: Context) {
         retriggerMs: Long = 3_500L,
         onDone: (Result<JSONObject>) -> Unit
     ) {
+        ensureStarted()
         main.post {
             if (destroyed) {
                 onDone(Result.failure(NativeApiException(NativeErrorKind.NETWORK, "dead", "桥已销毁")))
@@ -986,7 +1025,8 @@ class SignBridge(context: Context) {
 
     fun navigate(url: String, tag: String) {
         // tag 立即置位：详情与评论并行触发导航时只真正 load 一次。
-        if (pageTag == tag && tag.startsWith("detail:")) return
+        if (pageTag == tag && tag.startsWith("detail:") && started) return
+        started = true
         pageTag = tag
         main.post {
             ssrUsed = false
@@ -1006,6 +1046,7 @@ class SignBridge(context: Context) {
     // 会让 waiter 干等满超时，点重试也永远救不回来。
     fun freshNavigate(url: String, tag: String) {
         main.post {
+            started = true
             captures.forEach { it.consumed = true }
             ssrUsed = false
             pageTag = tag
@@ -1592,6 +1633,14 @@ class RudaNativeApi(private val bridge: SignBridge) {
         if (!preloadCalling) lastUserCallAt = System.currentTimeMillis()
     }
 
+    // 登录后重置：首屏/预加载标记清零（游客期跑过的预加载不算数），
+    // 桥整页以登录态重载；预加载由原生层显示效应重新触发。
+    fun resetForLogin() {
+        firstFeedServed = false
+        preloadStarted = false
+        bridge.resetForLogin()
+    }
+
     // 全局预加载：打开后后台串行预劫持各页数据进缓存，进页秒出。
     // 推荐流只在无缓存时预载（守「禁止自动刷新」：有缓存不后台换新）；
     // 关注/同城/消息/主页三 tab/热搜按各自缓存新鲜度跳过已新鲜的。
@@ -1770,7 +1819,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 FeedPage(notes, cursor, notes.isNotEmpty())
             })
         }
-        fun awaitOfficial() {
+        fun awaitOfficial(round: Int = 0) {
             var attempt = 0
             bridge.awaitCapture(
                 path = "/api/sns/web/v1/homefeed",
@@ -1779,15 +1828,31 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 trigger = {
                     attempt++
                     // 不 reload：会打断在途的官方 homefeed（真机截获本就慢）。
-                    // 首触发点频道，之后只滚动；约 25s 仍无响应再点一次频道。
+                    // 点频道与滚动交替：桥页刚重载时首点常打在空白页，
+                    // 只点一次后干等滚动救不回来（登录后重置即此景）。
                     when {
                         bridge.pageTag != "explore" -> bridge.reload()
-                        refresh && (attempt == 1 || attempt == 8) ->
+                        refresh && attempt in intArrayOf(1, 4, 7, 10) ->
                             clickChannel(label, "/explore")
                         else -> scrollBottom()
                     }
                 }
-            ) { result -> deliver(result) }
+            ) { result ->
+                val err = result.exceptionOrNull() as? NativeApiException
+                if (result.isFailure && round == 0 &&
+                    err?.kind == NativeErrorKind.TIMEOUT
+                ) {
+                    // 超时自愈一轮：整页以当前 cookie 重载 explore 再等，
+                    // 治桥页停在游客登录框/旧会话时点什么都不发请求。
+                    bridge.reportStage("homefeed 超时，重载 explore 再劫持一次")
+                    bridge.freshNavigate(
+                        "https://www.xiaohongshu.com/explore", "explore")
+                    Handler(Looper.getMainLooper()).postDelayed(
+                        { awaitOfficial(1) }, 1_500L)
+                } else {
+                    deliver(result)
+                }
+            }
         }
         if (refresh && bridge.pageTag == "explore" && !firstFeedServed) {
             // 首屏优先吃已缓冲 homefeed（页面加载时官方已发），其次 SSR 直出。
