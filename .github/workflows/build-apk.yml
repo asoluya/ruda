@@ -19,7 +19,7 @@ jobs:
             || "$SDKMANAGER" --channel=3 "platform-tools" "platforms;android-37.2" "build-tools;37.0.0" \
             || true
       - name: Build release APK
-        run: ./gradlew assembleStandardRelease --no-daemon --stacktrace
+        run: chmod +x gradlew && ./gradlew assembleStandardRelease --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: ruda-release-apk
