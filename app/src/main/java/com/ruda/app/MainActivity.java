@@ -655,20 +655,49 @@ import androidx.compose.ui.platform.ComposeView;
                    口径放宽（placeholder/文案），结果 JSON 回写 loginState；
                    滑块/图形验证出现时自动切网页登录兜底。 */
                 private static final String LOGIN_JS_HELPERS =
-                        "function vis(e){return e&&e.offsetParent!==null;}"
+                        "function norm(s){return (s||'').replace(/\\s+/g,'');}"
+                        + "function vis(e){if(!e)return false;var r=e.getBoundingClientRect();"
+                        + "if(r.width<=0||r.height<=0)return false;"
+                        + "var st=window.getComputedStyle(e);"
+                        + "return st.display!=='none'&&st.visibility!=='hidden'"
+                        + "&&parseFloat(st.opacity||'1')>0;}"
                         + "function findInput(keys){var ins=document.querySelectorAll('input');"
-                        + "for(var i=0;i<ins.length;i++){var p=(ins[i].placeholder||'')+(ins[i].type||'');"
+                        + "for(var i=0;i<ins.length;i++){var p=(ins[i].placeholder||'')+' '"
+                        + "+(ins[i].type||'')+' '+(ins[i].name||'')+' '+(ins[i].id||'')+' '"
+                        + "+(ins[i].getAttribute('aria-label')||'')+' '"
+                        + "+(ins[i].getAttribute('autocomplete')||'');"
                         + "for(var j=0;j<keys.length;j++){if(p.indexOf(keys[j])>=0&&vis(ins[i]))return ins[i];}}return null;}"
-                        + "function setVal(e,v){var s=Object.getOwnPropertyDescriptor("
-                        + "window.HTMLInputElement.prototype,'value').set;s.call(e,v);"
-                        + "e.dispatchEvent(new Event('input',{bubbles:true}));"
-                        + "e.dispatchEvent(new Event('change',{bubbles:true}));}"
-                        + "function findBtn(texts,root){var els=(root||document)"
-                        + ".querySelectorAll('button,a,div,span');var best=null;"
-                        + "for(var i=0;i<els.length;i++){var t=(els[i].textContent||'').trim();"
-                        + "for(var j=0;j<texts.length;j++){if(t===texts[j]&&vis(els[i])){"
-                        + "if(!best||els[i].children.length<best.children.length)best=els[i];}}}"
+                        + "function setVal(e,v){if(e.value===v)return;try{e.focus();e.select();"
+                        + "document.execCommand('insertText',false,v);}catch(err){}"
+                        + "if(e.value!==v){var s=Object.getOwnPropertyDescriptor("
+                        + "window.HTMLInputElement.prototype,'value').set;s.call(e,v);}"
+                        + "try{e.dispatchEvent(new InputEvent('input',"
+                        + "{bubbles:true,inputType:'insertText',data:v}));}"
+                        + "catch(err){e.dispatchEvent(new Event('input',{bubbles:true}));}"
+                        + "e.dispatchEvent(new Event('change',{bubbles:true}));"
+                        + "e.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true}));e.blur();}"
+                        + "function btnDisabled(e){return !!(e.disabled"
+                        + "||e.getAttribute('aria-disabled')==='true'"
+                        + "||/(^|\\s)(disabled|disable)(\\s|$)/.test(e.className||''));}"
+                        + "function findBtn(texts,root){var els=(root||document).querySelectorAll("
+                        + "'button,a,div,span,p,li,[role=button],input[type=button],input[type=submit]');"
+                        + "var best=null,bestScore=1e18;"
+                        + "for(var i=0;i<els.length;i++){if(!vis(els[i]))continue;"
+                        + "var t=norm(els[i].textContent||els[i].value"
+                        + "||els[i].getAttribute('aria-label')||'');if(!t||t.length>24)continue;"
+                        + "for(var j=0;j<texts.length;j++){var want=norm(texts[j]);"
+                        + "var exact=(t===want);"
+                        + "if(!exact&&!(t.indexOf(want)>=0&&t.length<=want.length+4))continue;"
+                        + "var r=els[i].getBoundingClientRect();"
+                        + "var score=(exact?0:100000)+j*10000+els[i].children.length*100"
+                        + "+Math.min(r.width*r.height,9999)/100;"
+                        + "if(score<bestScore){bestScore=score;best=els[i];}}}"
                         + "return best;}"
+                        + "function ancestor(e,levels){var r=e;"
+                        + "for(var k=0;k<levels&&r&&r.parentElement;k++)r=r.parentElement;return r;}"
+                        + "function clickEl(e){try{e.scrollIntoView({block:'center'});}catch(err){}"
+                        + "if(e.click)e.click();else e.dispatchEvent("
+                        + "new MouseEvent('click',{bubbles:true}));}"
                         + "function agree(){var cs=document.querySelectorAll('input[type=checkbox]');"
                         + "for(var i=0;i<cs.length;i++){if(vis(cs[i])&&!cs[i].checked)cs[i].click();}}"
                         + "function pageText(){return document.body?document.body.innerText:'';}"
@@ -679,28 +708,84 @@ import androidx.compose.ui.platform.ComposeView;
                         + "if(x.indexOf('滑块验证')>=0||x.indexOf('安全验证')>=0"
                         + "||x.indexOf('图形验证码')>=0||x.indexOf('拖动滑块')>=0)return true;}"
                         + "return false;}"
-                        + "function switchTab(texts){var b=findBtn(texts);if(b)b.click();}";
+                        + "function switchTab(texts){var b=findBtn(texts);if(b){clickEl(b);return true;}"
+                        + "return false;}";
 
                 private void nativeLoginSendCode(String phone) {
                     if (this.webView == null) return;
                     this.loginState.setBusy(true);
                     this.loginState.setError("");
+                    nativeLoginSendCodeAttempt(phone, 0);
+                }
+
+                /* 官方页是分步 DOM：扫码页先切手机号 tab，填号后发码按钮
+                   才渲染/启用。单次同步查找必然概率性找不到，故分步重试：
+                   切 tab → 等 DOM → 填号（真实 insertText 触发 React 校验）
+                   → 祖先容器内找发码按钮 → 无则点「下一步/登录」推进。 */
+                private void nativeLoginSendCodeAttempt(final String phone,
+                        final int attempt) {
+                    if (this.webView == null || !this.loginGateActive) {
+                        this.loginState.setBusy(false);
+                        return;
+                    }
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "var t=pageText();if(captcha(t))return JSON.stringify({ok:0,captcha:1});"
-                            + "if(!findInput(['手机号','手机号码','tel']))"
-                            + "switchTab(['手机号登录','验证码登录','短信登录']);"
-                            + "var inp=findInput(['手机号','手机号码','tel']);"
-                            + "if(!inp)return JSON.stringify({ok:0,msg:'登录框未就绪，稍后再试'});"
-                            + "agree();setVal(inp," + JSONObject.quote(phone) + ");"
-                            + "var btn=findBtn(['获取验证码','发送验证码','重新发送','获取短信验证码']);"
-                            + "if(!btn)return JSON.stringify({ok:0,msg:'未找到获取验证码按钮'});"
-                            + "if(btn.disabled||btn.className.indexOf('disabled')>=0)"
-                            + "return JSON.stringify({ok:0,msg:'发送太频繁，稍后再试'});"
-                            + "btn.click();return JSON.stringify({ok:1});"
-                            + "}catch(e){return JSON.stringify({ok:0,msg:String(e)});}})();";
+                            + "var cin=findInput(['验证码','one-time-code']);"
+                            + "if(!cin)switchTab(['手机号登录','手机登录','验证码登录',"
+                            + "'短信登录','短信验证码登录']);"
+                            + "var inp=findInput(['手机号','手机号码','tel','phone']);"
+                            + "if(!inp)return JSON.stringify({ok:0,retry:1,"
+                            + "msg:'登录框未就绪，稍后再试'});"
+                            + "agree();setVal(inp," + JSONObject.quote(phone) + ");agree();"
+                            + "cin=findInput(['验证码','one-time-code']);"
+                            + "var texts=['获取验证码','发送验证码','获取短信验证码',"
+                            + "'发送短信验证码','重新获取','重新发送','发送','获取'];"
+                            + "var btn=(cin?findBtn(texts,ancestor(cin,6)):null)"
+                            + "||findBtn(texts,ancestor(inp,8))"
+                            + "||findBtn(texts.slice(0,6));"
+                            + "if(btn&&btnDisabled(btn))return JSON.stringify({ok:0,retry:1,"
+                            + "msg:'发送太频繁，稍后再试'});"
+                            + "if(btn){clickEl(btn);return JSON.stringify({ok:1});}"
+                            + "if(!cin){var next=findBtn(['下一步','继续','登录/注册',"
+                            + "'立即登录','登录'],ancestor(inp,8))"
+                            + "||findBtn(['下一步','继续']);"
+                            + "if(next&&!btnDisabled(next)){clickEl(next);"
+                            + "return JSON.stringify({ok:0,retry:1,"
+                            + "msg:'未找到获取验证码按钮'});}}"
+                            + "return JSON.stringify({ok:0,retry:1,"
+                            + "msg:'未找到获取验证码按钮'});"
+                            + "}catch(e){return JSON.stringify({ok:0,retry:1,"
+                            + "msg:String(e)});}})();";
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
+                            JSONObject o = parseJsJson(value);
+                            if (o != null && o.optInt("retry") == 1
+                                    && attempt < 5
+                                    && MainActivity.this.webView != null
+                                    && MainActivity.this.loginGateActive) {
+                                long delay = 350L + attempt * 350L;
+                                MainActivity.this.webView.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        MainActivity.this
+                                                .nativeLoginSendCodeAttempt(
+                                                        phone, attempt + 1);
+                                    }
+                                }, delay);
+                                return;
+                            }
+                            if (o != null && o.optInt("retry") == 1) {
+                                MainActivity.this.loginState.setBusy(false);
+                                MainActivity.this.loginState.setStatus("");
+                                String msg = o.optString("msg",
+                                        "未找到获取验证码按钮");
+                                if (msg.indexOf("未找到") >= 0) {
+                                    msg = "未找到获取验证码按钮，请使用网页登录";
+                                }
+                                MainActivity.this.loginState.setError(msg);
+                                return;
+                            }
                             handleLoginJsResult(value, true);
                         }
                     });
