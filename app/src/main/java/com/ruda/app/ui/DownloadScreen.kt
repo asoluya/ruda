@@ -44,8 +44,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.ruda.app.AppLog
 import com.ruda.app.DownloadStore
 import com.ruda.app.ThemeColor
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -194,6 +196,7 @@ private fun rudaDownloadCard(
     item: DownloadStore.Item,
     onRemoved: () -> Unit
 ) {
+    var confirmDelete by remember(item.id) { mutableStateOf(false) }
     rudaGlassPanel(backdrop, colors, Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
@@ -271,13 +274,147 @@ private fun rudaDownloadCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        DownloadStore.remove(item)
-                        onRemoved()
+                        // 有本地文件才询问是否一并删除；失败/下载中无文件，直接删记录。
+                        if (item.uri != null || item.file != null) {
+                            confirmDelete = true
+                        } else {
+                            DownloadStore.remove(item)
+                            onRemoved()
+                        }
                     }
                     .padding(top = 10.dp)
             )
+            if (confirmDelete) {
+                rudaDeleteRecordDialog(
+                    colors = colors,
+                    item = item,
+                    onDeleteFile = {
+                        confirmDelete = false
+                        val deleted = deleteDownloadedFile(activity, item)
+                        DownloadStore.remove(item)
+                        onRemoved()
+                        Toast.makeText(
+                            activity,
+                            if (deleted) "已删除记录和本地文件" else "本地文件删除失败，记录已删除",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onKeepFile = {
+                        confirmDelete = false
+                        DownloadStore.remove(item)
+                        onRemoved()
+                    },
+                    onDismiss = { confirmDelete = false }
+                )
+            }
         }
     }
+}
+
+/** 删除下载记录时询问是否删除本地文件：是 / 否 / 取消，点外关闭同取消。 */
+@Composable
+private fun rudaDeleteRecordDialog(
+    colors: rudaPageColors,
+    item: DownloadStore.Item,
+    onDeleteFile: () -> Unit,
+    onKeepFile: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.card)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+        ) {
+            Text(
+                text = "删除这条记录？",
+                color = colors.primaryText,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "是否同时删除本地文件？\n" + item.name,
+                color = colors.secondaryText,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.brand)
+                    .clickable { onDeleteFile() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "是，删除本地文件",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.selectedChip)
+                    .clickable { onKeepFile() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "否，只删除记录",
+                    color = colors.primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onDismiss() }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = "取消", color = colors.secondaryText, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
+/** 删除本地文件：MediaStore uri 走 ContentResolver，普通文件直接 delete；任一成功即算删掉。 */
+private fun deleteDownloadedFile(
+    activity: ComponentActivity,
+    item: DownloadStore.Item
+): Boolean {
+    var deleted = false
+    val uri = item.uri
+    if (uri != null) {
+        try {
+            deleted = activity.contentResolver.delete(uri, null, null) > 0
+        } catch (e: Exception) {
+            AppLog.e("Download", "delete uri failed id=" + item.id, e)
+        }
+    }
+    val file = item.file
+    if (file != null && file.exists()) {
+        try {
+            if (file.delete()) {
+                deleted = true
+            }
+        } catch (e: Exception) {
+            AppLog.e("Download", "delete file failed id=" + item.id, e)
+        }
+    }
+    AppLog.i("Download", "delete local id=" + item.id + " name=" + item.name + " ok=" + deleted)
+    return deleted
 }
 
 /** 进度条：有总量走确定进度，无总量走往返动画（等价原 ProgressBar indeterminate）。 */
