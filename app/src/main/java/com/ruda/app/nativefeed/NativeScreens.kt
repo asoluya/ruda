@@ -93,7 +93,7 @@ private fun ScreenHeader(
     onBack: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -137,7 +137,7 @@ private fun EmptyRetry(
     diag: String,
     onRetry: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -197,7 +197,7 @@ internal fun SearchScreen(
     onOpenNote: (RudaNote) -> Unit,
     onBack: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val diag by rememberDiag(activity, bridge)
     var query by remember { mutableStateOf("") }
     var submitted by remember { mutableStateOf("") }
@@ -428,7 +428,7 @@ private fun WordChips(
     words: List<String>,
     onPick: (String) -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     Column {
         words.chunked(3).forEach { row ->
             Row(modifier = Modifier.padding(bottom = 8.dp)) {
@@ -436,9 +436,9 @@ private fun WordChips(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White)
+                            .background(colors.card)
                             .border(
-                                1.dp, Color.Black.copy(alpha = 0.05f),
+                                1.dp, colors.divider,
                                 RoundedCornerShape(16.dp)
                             )
                             .clickable { onPick(word) }
@@ -466,7 +466,7 @@ internal fun MarketScreen(
     bridge: SignBridge,
     backdrop: LayerBackdrop
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val diag by rememberDiag(activity, bridge)
     // 缓存先渲染：进页秒出上次商品，后台刷新成功再替换。
     val goods = remember {
@@ -542,9 +542,9 @@ internal fun MarketScreen(
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color.White)
+                                .background(colors.card)
                                 .border(
-                                    1.dp, Color.Black.copy(alpha = 0.05f),
+                                    1.dp, colors.divider,
                                     RoundedCornerShape(18.dp)
                                 )
                                 .clickable {
@@ -630,7 +630,7 @@ internal fun MessagesScreen(
     backdrop: LayerBackdrop,
     onOpenNote: (RudaNote) -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val diag by rememberDiag(activity, bridge)
     var kind by remember { mutableStateOf("notification") }
     // 缓存先渲染（预加载已落盘）：进页秒出，后台刷新替换。
@@ -758,9 +758,9 @@ internal fun MessagesScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White)
+                                .background(colors.card)
                                 .border(
-                                    1.dp, Color.Black.copy(alpha = 0.05f),
+                                    1.dp, colors.divider,
                                     RoundedCornerShape(16.dp)
                                 )
                                 .clickable {
@@ -865,7 +865,7 @@ internal fun ProfileScreen(
     onOpenNote: (RudaNote) -> Unit,
     onBack: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val diag by rememberDiag(activity, bridge)
     // 缓存先渲染：资料与各 tab 笔记落盘，进页/切 tab 秒出上次内容，
     // 后台刷新替换。自己主页只用 user/me 校验过的缓存身份查缓存，
@@ -1115,7 +1115,7 @@ internal fun ProfileScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color.White)
+                                .background(colors.card)
                                 .padding(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1130,7 +1130,7 @@ internal fun ProfileScreen(
                                         .background(
                                             // 白色轨道上选中胶囊须浅灰，
                                             // 白胶囊+白字会整字消失。
-                                            if (selected) Color(0xFFF2F2F4)
+                                            if (selected) colors.selectedChip
                                             else Color.Transparent
                                         )
                                         .clickable {
@@ -1224,7 +1224,7 @@ internal fun ProfileScreen(
 
 @Composable
 private fun ProfileStat(count: String, label: String, state: NativeShellState) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     Column(modifier = Modifier.padding(end = 28.dp)) {
         Text(
             text = count.ifBlank { "-" },
@@ -1245,7 +1245,7 @@ internal fun ScanScreen(
     backdrop: LayerBackdrop,
     onBack: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     Box(modifier = Modifier.fillMaxSize().background(colors.page)) {
         Box(
             modifier = Modifier.align(Alignment.TopCenter).zIndex(1f).fillMaxWidth()

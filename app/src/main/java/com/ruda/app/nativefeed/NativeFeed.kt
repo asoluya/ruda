@@ -56,6 +56,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
@@ -169,6 +171,9 @@ class NativeShellState {
     var onLoginVerified: ((Boolean, String) -> Unit)? = null
 }
 
+// 日夜状态下传给玻璃/手绘图标等无 state 参数的组件。
+internal val LocalRudaDark = compositionLocalOf { false }
+
 // 发现页默认且固定推荐流，不再提供频道选择。
 private const val RECOMMEND_CATEGORY = "homefeed_recommend"
 
@@ -190,8 +195,10 @@ fun createNativeComposeView(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
     )
     compose.setContent {
-        MiuixTheme(colors = lightColorScheme()) {
+        MiuixTheme(colors = if (state.dark) darkColorScheme() else lightColorScheme()) {
+            CompositionLocalProvider(LocalRudaDark provides state.dark) {
             NativeRoot(activity, state, api, bridge, onFallback, onDownload)
+            }
         }
     }
     val hidden = bridge.webView
@@ -267,7 +274,7 @@ private fun NativeRoot(
     onFallback: (String) -> Unit,
     onDownload: (String, String, String) -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     var detailNote by remember { mutableStateOf<RudaNote?>(null) }
 
     // 打开后全局预加载：原生层一显示就后台串行预劫持关注/同城/
@@ -404,7 +411,7 @@ private fun FeedScreen(
     onOpenMe: () -> Unit,
     onOpenScan: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     // 关注/发现/同城三流原生切换，全部劫持官方响应，不跳网页。
     var feedTab by remember { mutableStateOf("发现") }
     // 频道胶囊排已去除：发现页默认且固定推荐流，缓存恒用推荐 category。
@@ -633,7 +640,7 @@ private fun FeedScreen(
                                 .then(
                                     if (selected) Modifier
                                         .clip(RoundedCornerShape(22.dp))
-                                        .background(Color.White)
+                                        .background(colors.selectedChip)
                                     else Modifier.clip(RoundedCornerShape(22.dp))
                                 )
                                 .combinedClickable(
@@ -872,12 +879,12 @@ internal fun NoteCard(
     note: RudaNote, state: NativeShellState,
     onAuthorClick: (() -> Unit)? = null, onClick: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color.White)
-            .border(1.dp, Color.Black.copy(alpha = 0.05f), RoundedCornerShape(18.dp))
+            .background(colors.card)
+            .border(1.dp, colors.divider, RoundedCornerShape(18.dp))
             .clickable { onClick() }
     ) {
         Box {
@@ -969,7 +976,7 @@ private fun DetailScreen(
     onOpenProfile: (String) -> Unit,
     onDownload: (String, String, String) -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val context = LocalContext.current
     var note by remember(seed.id) { mutableStateOf(seed) }
     var detailLoaded by remember(seed.id) { mutableStateOf(false) }
@@ -1564,7 +1571,7 @@ private fun CommentRow(
     onOpenProfile: (String) -> Unit,
     onReply: (RudaComment) -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val subs = remember(comment.id) { mutableStateListOf<RudaComment>() }
     var subCursor by remember(comment.id) { mutableStateOf(comment.subCursor) }
     var expanded by remember(comment.id) { mutableStateOf(false) }
@@ -1950,7 +1957,9 @@ internal fun Modifier.liquidGlass(
     surfaceAlpha: Float = 0.10f,
     blurDp: Float = 7f,
     lensDp: Float = 14f
-): Modifier = drawBackdrop(
+): Modifier {
+    val dark = LocalRudaDark.current
+    return drawBackdrop(
     backdrop = backdrop,
     shape = { shape },
     effects = {
@@ -1961,8 +1970,9 @@ internal fun Modifier.liquidGlass(
     highlight = { Highlight.Default.copy(alpha = 1f) },
     shadow = { Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.22f)) },
     innerShadow = { InnerShadow(radius = 7.dp) },
-    onDrawSurface = { drawRect(Color.White.copy(alpha = surfaceAlpha)) }
-)
+    onDrawSurface = { drawRect((if (dark) Color(30, 30, 32) else Color.White).copy(alpha = surfaceAlpha)) }
+    )
+}
 
 // 原生层内嵌玻璃底栏：与瀑布流同合成，滚动时后方内容折射模糊。
 // 网页模式仍用 MainShell 壳底栏（Java 侧按原生层显隐切换）。
@@ -1977,7 +1987,7 @@ private fun NativeGlassBottomBar(
     backdrop: LayerBackdrop,
     modifier: Modifier = Modifier
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     // 设计稿底栏五位带文字：首页/市集/红色+发布/消息(红点)/我。
     val tabs = listOf(
         Triple("HOME", R.drawable.ic_glass_home to R.drawable.ic_glass_home_sel, "首页"),
@@ -2043,8 +2053,8 @@ private fun NativeGlassBottomBar(
                     scaleY = (1f - stretch * 0.35f) * (1f + 0.10f * pressProgress)
                 }
                 .clip(RoundedCornerShape(28.dp))
-                .background(Color.White.copy(alpha = 0.75f))
-                .border(1.dp, Color.White.copy(alpha = 0.65f), RoundedCornerShape(28.dp))
+                .background(colors.selectedChip.copy(alpha = 0.9f))
+                .border(1.dp, colors.divider, RoundedCornerShape(28.dp))
         )
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 2.dp),
@@ -2152,7 +2162,7 @@ internal fun SearchGlyph(size: Int = 19) {
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
         drawCircle(
-            color = Color(26, 26, 28),
+            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
             radius = this.size.minDimension * 0.30f,
             center = center.copy(
                 x = center.x - this.size.minDimension * 0.08f,
@@ -2161,7 +2171,7 @@ internal fun SearchGlyph(size: Int = 19) {
             style = Stroke(width = stroke, cap = StrokeCap.Round)
         )
         drawLine(
-            color = Color(26, 26, 28),
+            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
             start = center.copy(
                 x = center.x + this.size.minDimension * 0.14f,
                 y = center.y + this.size.minDimension * 0.14f
@@ -2188,7 +2198,7 @@ internal fun GearGlyph(size: Int = 20) {
             val dx = kotlin.math.cos(angle).toFloat()
             val dy = kotlin.math.sin(angle).toFloat()
             drawLine(
-                color = Color(26, 26, 28),
+                color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
                 start = center.copy(x = center.x + dx * outer, y = center.y + dy * outer),
                 end = center.copy(x = center.x + dx * tooth, y = center.y + dy * tooth),
                 strokeWidth = stroke,
@@ -2196,13 +2206,13 @@ internal fun GearGlyph(size: Int = 20) {
             )
         }
         drawCircle(
-            color = Color(26, 26, 28),
+            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
             radius = outer,
             center = center,
             style = Stroke(width = stroke, cap = StrokeCap.Round)
         )
         drawCircle(
-            color = Color(26, 26, 28),
+            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
             radius = this.size.minDimension * 0.13f,
             center = center,
             style = Stroke(width = stroke, cap = StrokeCap.Round)
@@ -2216,7 +2226,7 @@ internal fun GearGlyph(size: Int = 20) {
 internal fun MenuGlyph(size: Int = 22) {
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
-        val c = Color(26, 26, 28)
+        val c = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
         listOf(0.38f, 0.62f).forEach { fy ->
             drawLine(
                 color = c,
@@ -2231,7 +2241,7 @@ internal fun MenuGlyph(size: Int = 22) {
 @Composable
 internal fun MoreGlyph(size: Int = 22) {
     Canvas(modifier = Modifier.size(size.dp)) {
-        val c = Color(26, 26, 28)
+        val c = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
         listOf(0.22f, 0.5f, 0.78f).forEach { fx ->
             drawCircle(
                 color = c,
@@ -2247,7 +2257,7 @@ internal fun MoonGlyph(size: Int = 20) {
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
         drawArc(
-            color = Color(26, 26, 28),
+            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
             startAngle = 55f, sweepAngle = 250f, useCenter = false,
             topLeft = Offset(this.size.width * 0.16f, this.size.height * 0.14f),
             size = androidx.compose.ui.geometry.Size(
@@ -2262,7 +2272,7 @@ internal fun MoonGlyph(size: Int = 20) {
 internal fun ScanGlyph(size: Int = 20) {
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
-        val c = Color(26, 26, 28)
+        val c = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
         val w = this.size.width; val h = this.size.height
         // 四角框
         listOf(

@@ -27,6 +27,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,10 +56,12 @@ import com.ruda.app.R
 import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 // 原生登录页状态：MainActivity 登录闸门驱动，JS 代填代点官方登录框的结果回写这里。
 class NativeLoginState {
+    var dark by mutableStateOf(false)
     var status by mutableStateOf("")
     var error by mutableStateOf("")
     // 发码与提交分开：共用 busy 时点获取验证码按钮就误显「登录中…」
@@ -88,11 +92,20 @@ class NativeLoginState {
 }
 
 private val LoginRed = Color(0xFFFF2442)
-private val LoginBg = Color(0xFFF7F7F8)
-private val LoginCard = Color.White
-private val LoginField = Color(0xFFF5F5F6)
-private val LoginText = Color(0xFF1A1A1A)
-private val LoginSub = Color(0xFF8A8A8F)
+
+// 日夜两套登录配色，state.dark 驱动（菜单开关持久化后同步进来）。
+private class LoginPalette(dark: Boolean) {
+    val bg = if (dark) Color(0xFF0A0A0A) else Color(0xFFF7F7F8)
+    val card = if (dark) Color(0xFF1C1C1E) else Color.White
+    val field = if (dark) Color(0xFF242426) else Color(0xFFF5F5F6)
+    val text = if (dark) Color(0xFFF2F2F2) else Color(0xFF1A1A1A)
+    val sub = if (dark) Color(0xFFA8A8A8) else Color(0xFF8A8A8F)
+    val divider = if (dark) Color(0xFF2C2C2E) else LocalLoginPalette.current.divider
+    val ring = if (dark) Color(0xFF48484A) else LocalLoginPalette.current.ring
+    val disabledBtn = if (dark) Color(0xFF5A2A32) else LocalLoginPalette.current.disabledBtn
+}
+
+private val LocalLoginPalette = compositionLocalOf { LoginPalette(false) }
 
 fun createNativeLoginComposeView(
     activity: MainActivity,
@@ -116,8 +129,10 @@ fun createNativeLoginComposeView(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
     )
     view.setContent {
-        MiuixTheme(colors = lightColorScheme()) {
+        MiuixTheme(colors = if (state.dark) darkColorScheme() else lightColorScheme()) {
+            CompositionLocalProvider(LocalLoginPalette provides LoginPalette(state.dark)) {
             NativeLoginScreen(state, onSendCode, onLogin, onRequestQr, onOpenWebLogin)
+            }
         }
     }
     host.addView(view)
@@ -166,7 +181,7 @@ private fun NativeLoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(LoginBg)
+            .background(LocalLoginPalette.current.bg)
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp),
@@ -182,16 +197,16 @@ private fun NativeLoginScreen(
                 .clip(RoundedCornerShape(20.dp))
         )
         Spacer(Modifier.height(16.dp))
-        Text("登录后更精彩", color = LoginText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text("登录后更精彩", color = LocalLoginPalette.current.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
-        Text("手机号验证码或扫码登录", color = LoginSub, fontSize = 13.sp)
+        Text("手机号验证码或扫码登录", color = LocalLoginPalette.current.sub, fontSize = 13.sp)
         Spacer(Modifier.height(28.dp))
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .background(LoginCard)
+                .background(LocalLoginPalette.current.card)
                 .padding(20.dp)
         ) {
             // 模式胶囊
@@ -199,7 +214,7 @@ private fun NativeLoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(CircleShape)
-                    .background(LoginField)
+                    .background(LocalLoginPalette.current.field)
                     .padding(4.dp)
             ) {
                 LoginTab("手机号登录", !state.qrMode, Modifier.weight(1f)) { state.qrMode = false }
@@ -208,23 +223,23 @@ private fun NativeLoginScreen(
             Spacer(Modifier.height(20.dp))
 
             if (!state.qrMode) {
-                LoginFieldBox {
+                LocalLoginPalette.current.fieldBox {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("+86", color = LoginText, fontSize = 15.sp)
+                        Text("+86", color = LocalLoginPalette.current.text, fontSize = 15.sp)
                         Spacer(Modifier.width(10.dp))
-                        Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE3E3E6)))
+                        Box(Modifier.width(1.dp).height(18.dp).background(LocalLoginPalette.current.divider))
                         Spacer(Modifier.width(10.dp))
                         BasicTextField(
                             value = phone,
                             onValueChange = { v -> phone = v.filter { it.isDigit() }.take(11) },
                             singleLine = true,
-                            textStyle = TextStyle(color = LoginText, fontSize = 16.sp),
+                            textStyle = TextStyle(color = LocalLoginPalette.current.text, fontSize = 16.sp),
                             cursorBrush = SolidColor(LoginRed),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                             modifier = Modifier.weight(1f),
                             decorationBox = { inner ->
                                 if (phone.isEmpty()) {
-                                    Text("请输入手机号", color = LoginSub, fontSize = 15.sp)
+                                    Text("请输入手机号", color = LocalLoginPalette.current.sub, fontSize = 15.sp)
                                 }
                                 inner()
                             }
@@ -232,19 +247,19 @@ private fun NativeLoginScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                LoginFieldBox {
+                LocalLoginPalette.current.fieldBox {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicTextField(
                             value = code,
                             onValueChange = { v -> code = v.filter { it.isDigit() }.take(8) },
                             singleLine = true,
-                            textStyle = TextStyle(color = LoginText, fontSize = 16.sp),
+                            textStyle = TextStyle(color = LocalLoginPalette.current.text, fontSize = 16.sp),
                             cursorBrush = SolidColor(LoginRed),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(1f),
                             decorationBox = { inner ->
                                 if (code.isEmpty()) {
-                                    Text("请输入验证码", color = LoginSub, fontSize = 15.sp)
+                                    Text("请输入验证码", color = LocalLoginPalette.current.sub, fontSize = 15.sp)
                                 }
                                 inner()
                             }
@@ -256,7 +271,7 @@ private fun NativeLoginScreen(
                                 state.sending -> "发送中…"
                                 else -> "获取验证码"
                             },
-                            color = if (sendEnabled) LoginRed else LoginSub,
+                            color = if (sendEnabled) LoginRed else LocalLoginPalette.current.sub,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
@@ -281,7 +296,7 @@ private fun NativeLoginScreen(
                             .size(18.dp)
                             .clip(CircleShape)
                             .background(if (agreed) LoginRed else Color.Transparent)
-                            .border(1.dp, if (agreed) LoginRed else Color(0xFFC9C9CE), CircleShape),
+                            .border(1.dp, if (agreed) LoginRed else LocalLoginPalette.current.ring, CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         if (agreed) Text("✓", color = Color.White, fontSize = 11.sp)
@@ -289,7 +304,7 @@ private fun NativeLoginScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "我已阅读并同意《用户协议》与《隐私政策》",
-                        color = LoginSub, fontSize = 12.sp
+                        color = LocalLoginPalette.current.sub, fontSize = 12.sp
                     )
                 }
                 Spacer(Modifier.height(16.dp))
@@ -298,7 +313,7 @@ private fun NativeLoginScreen(
                         .fillMaxWidth()
                         .height(50.dp)
                         .clip(CircleShape)
-                        .background(if (canLogin) LoginRed else Color(0xFFFFC2CC))
+                        .background(if (canLogin) LoginRed else LocalLoginPalette.current.disabledBtn)
                         .clickable(enabled = canLogin) { onLogin(phone, code) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -316,7 +331,7 @@ private fun NativeLoginScreen(
                         modifier = Modifier
                             .size(208.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(LoginField)
+                            .background(LocalLoginPalette.current.field)
                             .clickable { onRequestQr(true) },
                         contentAlignment = Alignment.Center
                     ) {
@@ -328,13 +343,13 @@ private fun NativeLoginScreen(
                                 modifier = Modifier.size(192.dp)
                             )
                         } else {
-                            Text("二维码获取中…", color = LoginSub, fontSize = 14.sp)
+                            Text("二维码获取中…", color = LocalLoginPalette.current.sub, fontSize = 14.sp)
                         }
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
                         "用小红书 App 扫码登录，点二维码刷新",
-                        color = LoginSub, fontSize = 13.sp, textAlign = TextAlign.Center
+                        color = LocalLoginPalette.current.sub, fontSize = 13.sp, textAlign = TextAlign.Center
                     )
                 }
             }
@@ -345,7 +360,7 @@ private fun NativeLoginScreen(
                     modifier = Modifier.fillMaxWidth())
             } else if (state.status.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                Text(state.status, color = LoginSub, fontSize = 13.sp, textAlign = TextAlign.Center,
+                Text(state.status, color = LocalLoginPalette.current.sub, fontSize = 13.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth())
             }
         }
@@ -353,7 +368,7 @@ private fun NativeLoginScreen(
         Spacer(Modifier.height(20.dp))
         Text(
             "遇到问题？使用网页登录",
-            color = LoginSub, fontSize = 13.sp,
+            color = LocalLoginPalette.current.sub, fontSize = 13.sp,
             modifier = Modifier
                 .clip(CircleShape)
                 .clickable { onOpenWebLogin() }
@@ -369,13 +384,13 @@ private fun LoginTab(label: String, selected: Boolean, modifier: Modifier, onCli
         modifier = modifier
             .height(38.dp)
             .clip(CircleShape)
-            .background(if (selected) Color.White else Color.Transparent)
+            .background(if (selected) LocalLoginPalette.current.card else Color.Transparent)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
-            color = if (selected) LoginText else LoginSub,
+            color = if (selected) LocalLoginPalette.current.text else LocalLoginPalette.current.sub,
             fontSize = 14.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
         )
@@ -383,13 +398,13 @@ private fun LoginTab(label: String, selected: Boolean, modifier: Modifier, onCli
 }
 
 @Composable
-private fun LoginFieldBox(content: @Composable () -> Unit) {
+private fun LocalLoginPalette.current.fieldBox(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
             .clip(CircleShape)
-            .background(LoginField)
+            .background(LocalLoginPalette.current.field)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.CenterStart
     ) {
