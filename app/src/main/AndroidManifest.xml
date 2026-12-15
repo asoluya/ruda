@@ -31,7 +31,7 @@
                         android:name="com.ruda.app.MainActivity"
                         android:exported="true"
                         android:launchMode="singleTask"
-                        android:configChanges="smallestScreenSize|screenSize|screenLayout|orientation|keyboardHidden"
+                        android:configChanges="smallestScreenSize|screenSize|screenLayout|orientation|keyboardHidden|uiMode"
                         android:windowSoftInputMode="adjustResize">
                         <intent-filter>
                             <action android:name="android.intent.action.MAIN"/>
