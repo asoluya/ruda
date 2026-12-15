@@ -137,6 +137,10 @@ import androidx.compose.ui.platform.ComposeView;
                 private boolean captchaConfirmPending;
                 private boolean loginUiSeen;
                 private int loginGateNoUiPolls;
+                /* 发码后等填码期间禁止退闸门：游客 cookie 本就在，
+                   发码后官方框文案短暂消失会被误判登录成功。 */
+                private boolean loginCodeAwaiting;
+                private boolean loginSubmitPending;
                 private boolean loginUiEnsuring;
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
@@ -712,6 +716,23 @@ import androidx.compose.ui.platform.ComposeView;
                                        不跳转也不弹框：连续 4 轮无登录框
                                        (约 6 秒)同样算 DOM 佐证退出，
                                        游客则框会出现、计数清零留闸门。 */
+                                    if (MainActivity.this.loginCodeAwaiting
+                                            && !MainActivity.this
+                                                    .loginSubmitPending) {
+                                        MainActivity.this
+                                                .loginGateNoUiPolls = 0;
+                                        if (MainActivity.this.webView
+                                                != null) {
+                                            MainActivity.this.webView
+                                                    .postDelayed(poll,
+                                                            1500L);
+                                        } else {
+                                            MainActivity.this
+                                                    .loginGatePolling
+                                                    = false;
+                                        }
+                                        return;
+                                    }
                                     boolean canExit = !loginUi
                                             && (MainActivity.this.loginUiSeen
                                             || !url.contains("/login")
@@ -744,6 +765,8 @@ import androidx.compose.ui.platform.ComposeView;
                     this.webLoginFallback = false;
                     this.loginUiSeen = false;
                     this.loginGateNoUiPolls = 0;
+                    this.loginCodeAwaiting = false;
+                    this.loginSubmitPending = false;
                     this.loginState.reset();
                 }
 
@@ -753,6 +776,8 @@ import androidx.compose.ui.platform.ComposeView;
                                     loginCookieFingerprint()).apply();
                     this.loginGateActive = false;
                     this.webLoginFallback = false;
+                    this.loginCodeAwaiting = false;
+                    this.loginSubmitPending = false;
                     this.loginState.reset();
                     AppLog.i("Login", "login detected, enter explore");
                     updateNativeVisibility();
@@ -872,6 +897,9 @@ import androidx.compose.ui.platform.ComposeView;
 
                 private void nativeLoginSendCode(String phone) {
                     if (this.webView == null) return;
+                    this.loginCodeAwaiting = true;
+                    this.loginSubmitPending = false;
+                    this.loginGateNoUiPolls = 0;
                     this.loginState.setBusy(true);
                     this.loginState.setError("");
                     nativeLoginSendCodeAttempt(phone, 0);
@@ -963,6 +991,8 @@ import androidx.compose.ui.platform.ComposeView;
                                 } else if (msg.indexOf("未找到") >= 0) {
                                     msg = "未找到获取验证码按钮，请使用网页登录";
                                 }
+                                MainActivity.this.loginCodeAwaiting
+                                        = false;
                                 MainActivity.this.loginState.setError(msg);
                                 return;
                             }
@@ -973,6 +1003,8 @@ import androidx.compose.ui.platform.ComposeView;
 
                 private void nativeLoginSubmit(String phone, String code) {
                     if (this.webView == null) return;
+                    this.loginCodeAwaiting = false;
+                    this.loginSubmitPending = true;
                     this.loginState.setBusy(true);
                     this.loginState.setError("");
                     this.loginState.setStatus("登录中…");
@@ -1036,6 +1068,10 @@ import androidx.compose.ui.platform.ComposeView;
                             if (o != null && o.optInt("retry") == 1) {
                                 MainActivity.this.loginState.setBusy(false);
                                 MainActivity.this.loginState.setStatus("");
+                                MainActivity.this.loginSubmitPending
+                                        = false;
+                                MainActivity.this.loginCodeAwaiting
+                                        = true;
                                 MainActivity.this.loginState.setError(
                                         "登录框未打开，请点下方网页登录");
                                 return;
@@ -1076,7 +1112,11 @@ import androidx.compose.ui.platform.ComposeView;
                             if (o.optInt("loginUi") == 1) {
                                 MainActivity.this.loginUiSeen = true;
                             } else if (MainActivity.this.hasLoginCookie()
-                                    && MainActivity.this.loginUiSeen) {
+                                    && MainActivity.this.loginUiSeen
+                                    && !(MainActivity.this
+                                            .loginCodeAwaiting
+                                            && !MainActivity.this
+                                                    .loginSubmitPending)) {
                                 // 登录框已消失 + cookie：真登录成功
                                 MainActivity.this.exitLoginGate();
                                 return;
@@ -1096,6 +1136,12 @@ import androidx.compose.ui.platform.ComposeView;
                                 }
                             } else if (o.has("msg")) {
                                 MainActivity.this.captchaConfirmPending = false;
+                                if (MainActivity.this.loginSubmitPending) {
+                                    MainActivity.this.loginSubmitPending
+                                            = false;
+                                    MainActivity.this.loginCodeAwaiting
+                                            = true;
+                                }
                                 MainActivity.this.loginState.setBusy(false);
                                 MainActivity.this.loginState.setStatus("");
                                 MainActivity.this.loginState.setError(o.optString("msg"));
@@ -1136,6 +1182,12 @@ import androidx.compose.ui.platform.ComposeView;
                         }
                         // 登录点击成功与否由 cookie 轮询 + probeLoginError 判定。
                     } else {
+                        if (isSendCode) {
+                            this.loginCodeAwaiting = false;
+                        } else if (this.loginSubmitPending) {
+                            this.loginSubmitPending = false;
+                            this.loginCodeAwaiting = true;
+                        }
                         this.loginState.setStatus("");
                         this.loginState.setError(o.optString("msg", "操作失败，稍后再试"));
                     }
@@ -1153,6 +1205,8 @@ import androidx.compose.ui.platform.ComposeView;
 
                 private void openWebLoginFallback(String reason) {
                     this.webLoginFallback = true;
+                    this.loginCodeAwaiting = false;
+                    this.loginSubmitPending = false;
                     this.loginState.setBusy(false);
                     AppLog.i("Login", "web fallback: " + reason);
                     Toast.makeText(this, reason + "，已切换网页登录",
@@ -1165,6 +1219,8 @@ import androidx.compose.ui.platform.ComposeView;
                    refresh=true 时先代点官方刷新再截。 */
                 private void nativeLoginCaptureQr(boolean refresh) {
                     if (!this.loginGateActive || this.webView == null) return;
+                    /* 切扫码即放弃等填码，扫码成功可正常退闸门。 */
+                    this.loginCodeAwaiting = false;
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + (refresh
                                 ? "var rb=findBtn(['点击刷新','刷新二维码','二维码已失效','重新获取']);"
