@@ -1262,7 +1262,7 @@ import androidx.compose.ui.platform.ComposeView;
                         + "function rec(u,st,txt){try{var p='';"
                         + "try{p=new URL(u,location.href).pathname;}"
                         + "catch(e){p=String(u||'').split('?')[0];}"
-                        + "if(!/login|sms|captcha|verification|passport|user\/me/i.test(p))return;"
+                        + "if(!/login|sms|captcha|verification|passport|user\\/me/i.test(p))return;"
                         + "var extra='';try{var j=JSON.parse(txt||'');"
                         + "if(j&&typeof j==='object'){extra=' code='"
                         + "+(j.code!==undefined?j.code:'?')+' success='"
