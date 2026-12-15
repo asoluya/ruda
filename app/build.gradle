@@ -1,0 +1,114 @@
+import java.util.Properties
+
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
+}
+
+android {
+    namespace 'com.ruda.app'
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+    buildToolsVersion '37.0.0'
+
+    defaultConfig {
+        applicationId 'com.ruda.app'
+        minSdk 33
+        targetSdk 34
+        versionCode 231
+        versionName '2.1.9'
+        vectorDrawables.useSupportLibrary = true
+        // 瘦身：只留 arm64 原生库与中英资源。
+        ndk { abiFilters 'arm64-v8a' }
+        resConfigs 'zh', 'en'
+    }
+
+    flavorDimensions 'edition'
+    productFlavors {
+        standard {
+            dimension 'edition'
+        }
+        coexist {
+            dimension 'edition'
+            applicationId 'com.ruda.app.coexist'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            ruda {
+                storeFile rootProject.file(keystoreProperties['keystore.file'])
+                storePassword keystoreProperties['keystore.password']
+                keyAlias keystoreProperties['keystore.alias']
+                keyPassword keystoreProperties['keystore.key.password']
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes.release.signingConfig =
+            keystorePropertiesFile.exists() ? signingConfigs.ruda : signingConfigs.debug
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    lint {
+        abortOnError false
+        // 同 Mibo：Miuix/Compose 实验 API 已在编译期 opt-in，lint 跨文件误报。
+        disable 'UnsafeOptInUsageError'
+    }
+
+    packaging {
+        resources {
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
+        }
+    }
+}
+
+dependencies {
+    // 版本对齐 Mibo 工程 frontend/app/build.gradle.kts。
+    def miuix = 'top.yukonga.miuix.kmp'
+    def miuixVersion = '0.9.5-rc06'
+
+    // 只用 miuix-ui（Switch/Text/主题）；preference/icons/blur/glass/squircle 无引用已去掉瘦身。
+    implementation "$miuix:miuix-ui:$miuixVersion"
+    // 液态玻璃（Kyant0 AndroidLiquidGlass，Apache-2.0）：drawBackdrop+vibrancy+blur+lens。
+    implementation 'io.github.kyant0:backdrop:2.0.2'
+
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    // 签名桥 document-start 注入，抢在官方首个 homefeed 前装 hook。
+    implementation 'androidx.webkit:webkit:1.12.1'
+    // 一期原生：图片 Coil3、视频 media3（版本对齐 Mibo）。
+    implementation 'io.coil-kt.coil3:coil-compose:3.6.3'
+    implementation 'io.coil-kt.coil3:coil-network-okhttp:3.6.3'
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
+    implementation 'androidx.media3:media3-ui:1.11.1'
+    implementation 'org.jetbrains.compose.foundation:foundation:1.13.0-rc01'
+    implementation 'org.jetbrains.compose.ui:ui:1.13.0-rc01'
+}
