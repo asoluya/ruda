@@ -87,7 +87,10 @@ internal data class rudaPageColors(
     val glassSurface: Color,
     val primaryText: Color,
     val secondaryText: Color,
-    val divider: Color
+    val divider: Color,
+    val card: Color,
+    val selectedChip: Color,
+    val field: Color
 )
 
 internal fun rudaPageColors(dark: Boolean, brandColorInt: Int): rudaPageColors {
@@ -99,7 +102,10 @@ internal fun rudaPageColors(dark: Boolean, brandColorInt: Int): rudaPageColors {
             glassSurface = Color(26, 26, 26).copy(alpha = 0.72f),
             primaryText = Color(242, 242, 242),
             secondaryText = Color(168, 168, 168),
-            divider = Color(44, 44, 44)
+            divider = Color(44, 44, 44),
+            card = Color(28, 28, 30),
+            selectedChip = Color(48, 48, 52),
+            field = Color(36, 36, 38)
         )
     } else {
         rudaPageColors(
@@ -109,7 +115,10 @@ internal fun rudaPageColors(dark: Boolean, brandColorInt: Int): rudaPageColors {
             glassSurface = Color(247, 247, 247).copy(alpha = 0.68f),
             primaryText = Color(26, 26, 28),
             secondaryText = Color(138, 138, 142),
-            divider = Color(232, 232, 232)
+            divider = Color(232, 232, 232),
+            card = Color.White,
+            selectedChip = Color(242, 242, 244),
+            field = Color(245, 245, 246)
         )
     }
 }
