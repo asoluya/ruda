@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,15 @@ class NativeLoginState {
     var codeSentTick by mutableIntStateOf(0)
     var qrBitmap by mutableStateOf<Bitmap?>(null)
     var qrMode by mutableStateOf(false)
+
+    // 发码成功原子确认：清「发送中…」、清错误、状态改已发送并
+    // 触发 60 秒倒计时（codeSentTick 变化驱动 LaunchedEffect）。
+    fun markCodeSent() {
+        sending = false
+        error = ""
+        status = "验证码已发送"
+        codeSentTick++
+    }
 
     fun reset() {
         status = ""
@@ -122,9 +132,11 @@ private fun NativeLoginScreen(
     onRequestQr: (Boolean) -> Unit,
     onOpenWebLogin: () -> Unit
 ) {
-    var phone by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    var agreed by remember { mutableStateOf(false) }
+    // rememberSaveable：切出去看短信时进程被回收/配置变化，
+    // 回来手机号、已填验证码与协议勾选不丢。
+    var phone by rememberSaveable { mutableStateOf("") }
+    var code by rememberSaveable { mutableStateOf("") }
+    var agreed by rememberSaveable { mutableStateOf(false) }
     var countdown by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(state.codeSentTick) {
