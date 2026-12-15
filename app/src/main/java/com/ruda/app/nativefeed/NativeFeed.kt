@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -78,6 +79,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -416,29 +418,17 @@ private fun FeedScreen(
     onOpenScan: () -> Unit
 ) {
     val colors = rudaPageColors(state.dark, state.brandColor)
-    // 关注/发现/同城三流原生切换，全部劫持官方响应，不跳网页。
-    var feedTab by remember { mutableStateOf("发现") }
-    // 频道胶囊排已去除：发现页默认且固定推荐流，缓存恒用推荐 category。
-    fun cacheKey(tab: String = feedTab): String = when (tab) {
-        "关注" -> "feed_follow"
-        "同城" -> "feed_nearby"
-        else -> RECOMMEND_CATEGORY
-    }
-    // 先渲染持久缓存（最近一屏）；有缓存就不自动刷新，手动刷成功再替换。
-    val initialCache = remember { FeedCache.load(activity, RECOMMEND_CATEGORY) }
-    val notes = remember {
-        mutableStateListOf<RudaNote>().apply { initialCache?.let { addAll(it.notes) } }
-    }
-    var cursor by remember { mutableStateOf(initialCache?.cursorScore ?: "") }
-    var loading by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf("") }
-    var cacheKeyApplied by remember {
-        mutableStateOf(if (initialCache == null) "" else RECOMMEND_CATEGORY)
-    }
-    var queuedRefresh by remember { mutableStateOf(false) }
+    // 关注/发现/附近三页左右滑切换（HorizontalPager），点顶栏胶囊同样切页；
+    // 初始停发现。每页独立列表/缓存/滚动位置，邻页预渲染只露缓存，
+    // 落定成当前页才触发首次加载（附近不在滑动途中抢定位/请求）。
+    val tabs = listOf("关注" to "关注", "发现" to "发现", "同城" to "附近")
+    val pagerState = rememberPagerState(initialPage = 1, pageCount = { tabs.size })
+    val scope = rememberCoroutineScope()
+    // 重按当前 tab 刷新：信号带 tab 名发给对应页，其余页忽略。
+    var refreshTab by remember { mutableStateOf("") }
+    var refreshNonce by remember { mutableStateOf(0) }
     var diag by remember { mutableStateOf(bridge.lastDiag) }
     // 诊断行默认隐藏：齿轮设置菜单或长按发现标题切换并持久化。
-    val currentKey by rememberUpdatedState(cacheKey())
     LaunchedEffect(Unit) {
         state.diagEnabled = AppSettings.isNativeDebugEnabled(activity)
     }
@@ -447,163 +437,21 @@ private fun FeedScreen(
         bridge.onStage = { diag = it }
         onDispose { bridge.onStage = null }
     }
-    val gridState = rememberLazyStaggeredGridState()
-
-    fun applyCacheKey(key: String) {
-        val cached = FeedCache.load(activity, key)
-        notes.clear()
-        cached?.let { notes.addAll(it.notes) }
-        cursor = cached?.cursorScore ?: ""
-        cacheKeyApplied = if (cached == null) "" else key
-        errorText = ""
-    }
-
-    fun load(refresh: Boolean) {
-        if (loading) {
-            if (refresh) queuedRefresh = true
-            return
-        }
-        val requestTab = feedTab
-        val requestKey = cacheKey()
-        loading = true
-        if (notes.isEmpty()) errorText = ""
-        val onResult: (Result<FeedPage>) -> Unit = onResult@{ result ->
-            loading = false
-            // 流已切走：结果只落缓存，不污染当前列表。
-            if (requestKey != currentKey) {
-                result.onSuccess { page ->
-                    if (page.notes.isNotEmpty()) {
-                        FeedCache.save(activity, requestKey, page.notes, page.cursorScore)
-                    }
-                }
-                if (queuedRefresh) {
-                    queuedRefresh = false
-                    load(refresh = true)
-                }
-                return@onResult
-            }
-            result.onSuccess { page ->
-                if (refresh && page.notes.isNotEmpty()) notes.clear()
-                val seen = notes.map { it.id }.toHashSet()
-                notes.addAll(page.notes.filter { it.id !in seen })
-                if (page.cursorScore.isNotBlank()) cursor = page.cursorScore
-                if (notes.isNotEmpty()) {
-                    cacheKeyApplied = requestKey
-                    FeedCache.save(activity, requestKey, notes.toList(), cursor)
-                }
-                if (notes.isEmpty()) errorText = "没有刷到内容，点重试再试一次"
-            }.onFailure { error ->
-                // 有缓存时保留缓存列表，只提示刷新失败，不进错误页。
-                val apiError = error as? NativeApiException
-                val message = (apiError?.let { it.kind.name + "/" + it.code + " " } ?: "") +
-                    (error.message ?: "加载失败")
-                com.ruda.app.AppLog.i("NativeFeed", "feed fail: " + message + " diag=" + diag)
-                if (notes.isEmpty()) {
-                    errorText = message
-                } else {
-                    Toast.makeText(activity, "刷新失败，显示缓存", Toast.LENGTH_SHORT).show()
-                }
-            }
-            if (queuedRefresh) {
-                queuedRefresh = false
-                load(refresh = true)
-            }
-        }
-        when (requestTab) {
-            "关注" -> api.followFeed(refresh, onResult)
-            "同城" -> api.nearbyFeed(refresh, onResult)
-            else -> api.homeFeed(
-                category = RECOMMEND_CATEGORY,
-                cursorScore = if (refresh) "" else cursor,
-                noteIndex = if (refresh) 0 else notes.size,
-                refresh = refresh,
-                onDone = onResult
-            )
+    // 滑到/点到附近落定后才要定位权限（点击路径也走落定，避免双弹）。
+    LaunchedEffect(pagerState.settledPage) {
+        if (tabs[pagerState.settledPage].first == "同城" &&
+            !activity.ensureLocationPermission()
+        ) {
+            Toast.makeText(
+                activity,
+                "附近需要定位权限，授权后下拉刷新",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
-
-    LaunchedEffect(feedTab, state.nativeShown) {
-        if (cacheKeyApplied != cacheKey()) applyCacheKey(cacheKey())
-        // 禁止自动刷新：进页/详情返回/切回只用缓存，哪怕缓存已过期也不后台刷；
-        // 只有从没刷到过（无缓存）才首次加载，其余只认手动下拉/点刷新/重试点。
-        // 闸门期原生层 GONE 不加载：游客态劫持只会截到登录框请求，
-        // waiter 还会把 ssrUsed/缓冲耗掉，登录后反而拉不到。
-        if (state.nativeShown && notes.isEmpty()) {
-            load(refresh = true)
-        }
-    }
-    // 登录成功强制重拉：旧 waiter 被整桥重置作废后 loading 清零，
-    // 在途时排队等它失败回调再拉，不与重置抢跑。
-    LaunchedEffect(state.loginEpoch) {
-        if (state.loginEpoch > 0 && notes.isEmpty()) {
-            if (loading) queuedRefresh = true else load(refresh = true)
-        }
-    }
-
-    // 手动下拉刷新：列表在顶部时下拉蓄力，松开过阈值才刷；不下拉永不自动刷。
-    val pullState = remember { mutableFloatStateOf(0f) }
-    val pullThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
-    val refreshNow by rememberUpdatedState { load(refresh = true) }
-    val isLoadingNow by rememberUpdatedState(loading)
-    val pullConnection = remember(pullThresholdPx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.Drag || isLoadingNow) return Offset.Zero
-                val atTop = gridState.firstVisibleItemIndex == 0 &&
-                    gridState.firstVisibleItemScrollOffset == 0
-                return when {
-                    // 顶部下拉：吃掉位移蓄力（带阻尼），列表本身不动。
-                    available.y > 0f && (atTop || pullState.floatValue > 0f) -> {
-                        pullState.floatValue += available.y * 0.5f
-                        Offset(0f, available.y)
-                    }
-                    // 蓄力中上推：先把下拉量收回，收完才交给列表滚动。
-                    available.y < 0f && pullState.floatValue > 0f -> {
-                        val consumed = minOf(pullState.floatValue * 2f, -available.y)
-                        pullState.floatValue -= consumed * 0.5f
-                        Offset(0f, -consumed)
-                    }
-                    else -> Offset.Zero
-                }
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
-                // 列表滚回顶部后同手势剩余的下拉量继续蓄力，不用抬手再拉。
-                if (source == NestedScrollSource.Drag && available.y > 0f && !isLoadingNow) {
-                    pullState.floatValue += available.y * 0.5f
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (pullState.floatValue >= pullThresholdPx && !isLoadingNow) {
-                    Haptics.play(activity, Haptics.TAP)
-                    refreshNow()
-                }
-                pullState.floatValue = 0f
-                return Velocity.Zero
-            }
-        }
-    }
-    // 三 tab 顶栏同高（关注/附近副标题行已去除，不再压内容），内容顶距统一。
-    // 沉浸式：内容延伸到状态栏下，顶栏与内容顶部另加状态栏安全距。
+    // 三 tab 顶栏同高，内容顶距统一；沉浸式内容延伸到状态栏下。
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val contentTopPadding = 62.dp + statusTopPadding
-    // 接近底部自动续翻。
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            val info = gridState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            last >= info.totalItemsCount - 6 && info.totalItemsCount > 0
-        }.collect { nearEnd ->
-            if (nearEnd && notes.isNotEmpty() && cursor.isNotBlank()) load(refresh = false)
-        }
-    }
 
     // 内容全屏滚动到玻璃顶/底栏后方，backdrop 采样折射。
     Box(modifier = Modifier.fillMaxSize()) {
@@ -616,8 +464,6 @@ private fun FeedScreen(
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             // 顶栏单排：左菜单圆钮 + 关注/发现/附近大胶囊占满 + 右搜索圆钮。
-            // 圆钮 46 与胶囊同高（胶囊 padding 4 + 内容 38），间距 4 不变；
-            // 头像/更多钮已去除（「我」走底栏，设置走菜单钮）。
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -627,66 +473,74 @@ private fun FeedScreen(
                     activity.openSettings()
                 }) { MenuGlyph() }
                 Spacer(modifier = Modifier.width(4.dp))
-                Row(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(46.dp)
                         .liquidGlass(backdrop, RoundedCornerShape(26.dp), surfaceAlpha = 0.45f)
-                        .padding(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(4.dp)
                 ) {
-                    listOf("关注" to "关注", "发现" to "发现", "同城" to "附近").forEach { (label, display) ->
-                        val selected = label == feedTab
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val tabWidth = maxWidth / tabs.size
+                        // 选中胶囊跟手：位置 = 当前页 + 页内偏移，滑动中连续移动。
+                        val pos = (pagerState.currentPage +
+                            pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .offset(x = tabWidth * pos)
+                                .width(tabWidth)
                                 .fillMaxHeight()
-                                .then(
-                                    if (selected) Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(colors.selectedChip)
+                        )
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            tabs.forEachIndexed { index, (label, display) ->
+                                val selected = index == pagerState.currentPage
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
                                         .clip(RoundedCornerShape(22.dp))
-                                        .background(colors.selectedChip)
-                                    else Modifier.clip(RoundedCornerShape(22.dp))
-                                )
-                                .combinedClickable(
-                                    onClick = {
-                                        Haptics.play(activity, Haptics.TAP)
-                                        if (label == "同城" && !activity.ensureLocationPermission()) {
-                                            Toast.makeText(
-                                                activity,
-                                                "附近需要定位权限，授权后下拉刷新",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                        if (selected) {
-                                            load(refresh = true)
-                                        } else {
-                                            applyCacheKey(cacheKey(label))
-                                            feedTab = label
-                                        }
-                                    },
-                                    onLongClick = if (label == "发现") {
-                                        {
-                                            state.diagEnabled = !state.diagEnabled
-                                            AppSettings.setNativeDebugEnabled(
-                                                activity, state.diagEnabled
-                                            )
-                                            Toast.makeText(
-                                                activity,
-                                                if (state.diagEnabled) "诊断行已开" else "诊断行已关",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                    } else null
-                                )
-                                .padding(vertical = 9.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = display,
-                                color = if (selected) colors.primaryText else colors.secondaryText,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
+                                        .combinedClickable(
+                                            onClick = {
+                                                Haptics.play(activity, Haptics.TAP)
+                                                if (index == pagerState.settledPage) {
+                                                    refreshTab = label
+                                                    refreshNonce++
+                                                } else {
+                                                    scope.launch {
+                                                        pagerState.animateScrollToPage(index)
+                                                    }
+                                                }
+                                            },
+                                            onLongClick = if (label == "发现") {
+                                                {
+                                                    state.diagEnabled = !state.diagEnabled
+                                                    AppSettings.setNativeDebugEnabled(
+                                                        activity, state.diagEnabled
+                                                    )
+                                                    Toast.makeText(
+                                                        activity,
+                                                        if (state.diagEnabled) "诊断行已开"
+                                                        else "诊断行已关",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            } else null
+                                        )
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = display,
+                                        color = if (selected) colors.primaryText
+                                        else colors.secondaryText,
+                                        fontSize = 15.sp,
+                                        fontWeight = if (selected) FontWeight.Bold
+                                        else FontWeight.Normal
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -696,10 +550,8 @@ private fun FeedScreen(
                 }
             }
             // 频道排已去除：发现页固定推荐流，只留顶栏单排。
-            // 关注/附近副标题+刷新行已去除（原行高未计入内容顶距，字压在卡片上）；
-            // 刷新走下拉或重按当前 tab。
+            // 关注/附近副标题+刷新行已去除；刷新走下拉或重按当前 tab。
         }
-
 
         if (showDiag) {
             Text(
@@ -743,6 +595,197 @@ private fun FeedScreen(
                         CircleShape
                     )
             )
+            HorizontalPager(
+                state = pagerState,
+                // 三页全保留：各页列表/滚动位置不因滑走被回收。
+                beyondViewportPageCount = 2,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val label = tabs[page].first
+                FeedTabPage(
+                    activity = activity,
+                    state = state,
+                    api = api,
+                    label = label,
+                    isActive = page == pagerState.settledPage,
+                    refreshNonce = if (refreshTab == label) refreshNonce else 0,
+                    diag = diag,
+                    showDiag = showDiag,
+                    contentTopPadding = contentTopPadding,
+                    onOpenNote = onOpenNote,
+                    onOpenProfile = onOpenProfile
+                )
+            }
+        }
+    }
+}
+
+// 单个 tab 页：独立列表/游标/缓存/下拉刷新，与另两页互不污染。
+// 只有落定为当前页（isActive）才首次加载；邻页预渲染只显示缓存。
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FeedTabPage(
+    activity: MainActivity,
+    state: NativeShellState,
+    api: RudaNativeApi,
+    label: String,
+    isActive: Boolean,
+    refreshNonce: Int,
+    diag: String,
+    showDiag: Boolean,
+    contentTopPadding: androidx.compose.ui.unit.Dp,
+    onOpenNote: (RudaNote) -> Unit,
+    onOpenProfile: (String) -> Unit
+) {
+    val colors = rudaPageColors(state.dark, state.brandColor)
+    // 发现页固定推荐流，缓存恒用推荐 category。
+    val cacheKey = when (label) {
+        "关注" -> "feed_follow"
+        "同城" -> "feed_nearby"
+        else -> RECOMMEND_CATEGORY
+    }
+    // 先渲染持久缓存（最近一屏）；有缓存就不自动刷新，手动刷成功再替换。
+    val initialCache = remember(label) { FeedCache.load(activity, cacheKey) }
+    val notes = remember(label) {
+        mutableStateListOf<RudaNote>().apply { initialCache?.let { addAll(it.notes) } }
+    }
+    var cursor by remember(label) { mutableStateOf(initialCache?.cursorScore ?: "") }
+    var loading by remember(label) { mutableStateOf(false) }
+    var errorText by remember(label) { mutableStateOf("") }
+    var queuedRefresh by remember(label) { mutableStateOf(false) }
+    val diagNow by rememberUpdatedState(diag)
+    val gridState = rememberLazyStaggeredGridState()
+
+    fun load(refresh: Boolean) {
+        if (loading) {
+            if (refresh) queuedRefresh = true
+            return
+        }
+        loading = true
+        if (notes.isEmpty()) errorText = ""
+        val onResult: (Result<FeedPage>) -> Unit = onResult@{ result ->
+            loading = false
+            result.onSuccess { page ->
+                if (refresh && page.notes.isNotEmpty()) notes.clear()
+                val seen = notes.map { it.id }.toHashSet()
+                notes.addAll(page.notes.filter { it.id !in seen })
+                if (page.cursorScore.isNotBlank()) cursor = page.cursorScore
+                if (notes.isNotEmpty()) {
+                    FeedCache.save(activity, cacheKey, notes.toList(), cursor)
+                }
+                if (notes.isEmpty()) errorText = "没有刷到内容，点重试再试一次"
+            }.onFailure { error ->
+                // 有缓存时保留缓存列表，只提示刷新失败，不进错误页。
+                val apiError = error as? NativeApiException
+                val message = (apiError?.let { it.kind.name + "/" + it.code + " " } ?: "") +
+                    (error.message ?: "加载失败")
+                com.ruda.app.AppLog.i("NativeFeed", "feed fail: " + message + " diag=" + diagNow)
+                if (notes.isEmpty()) {
+                    errorText = message
+                } else {
+                    Toast.makeText(activity, "刷新失败，显示缓存", Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (queuedRefresh) {
+                queuedRefresh = false
+                load(refresh = true)
+            }
+        }
+        when (label) {
+            "关注" -> api.followFeed(refresh, onResult)
+            "同城" -> api.nearbyFeed(refresh, onResult)
+            else -> api.homeFeed(
+                category = RECOMMEND_CATEGORY,
+                cursorScore = if (refresh) "" else cursor,
+                noteIndex = if (refresh) 0 else notes.size,
+                refresh = refresh,
+                onDone = onResult
+            )
+        }
+    }
+
+    LaunchedEffect(isActive, state.nativeShown) {
+        // 禁止自动刷新：进页/详情返回/滑回只用缓存，哪怕缓存已过期也不后台刷；
+        // 只有从没刷到过（无缓存）且已落定为当前页才首次加载。
+        // 闸门期原生层 GONE 不加载：游客态劫持只会截到登录框请求。
+        if (isActive && state.nativeShown && notes.isEmpty()) {
+            load(refresh = true)
+        }
+    }
+    // 登录成功强制重拉：旧 waiter 被整桥重置作废后 loading 清零，
+    // 在途时排队等它失败回调再拉，不与重置抢跑。
+    LaunchedEffect(state.loginEpoch) {
+        if (state.loginEpoch > 0 && isActive && notes.isEmpty()) {
+            if (loading) queuedRefresh = true else load(refresh = true)
+        }
+    }
+    // 重按当前 tab 的刷新信号。
+    LaunchedEffect(refreshNonce) {
+        if (refreshNonce > 0) load(refresh = true)
+    }
+
+    // 手动下拉刷新：列表在顶部时下拉蓄力，松开过阈值才刷；不下拉永不自动刷。
+    val pullState = remember(label) { mutableFloatStateOf(0f) }
+    val pullThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val refreshNow by rememberUpdatedState { load(refresh = true) }
+    val isLoadingNow by rememberUpdatedState(loading)
+    val pullConnection = remember(label, pullThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.Drag || isLoadingNow) return Offset.Zero
+                val atTop = gridState.firstVisibleItemIndex == 0 &&
+                    gridState.firstVisibleItemScrollOffset == 0
+                return when {
+                    available.y > 0f && (atTop || pullState.floatValue > 0f) -> {
+                        pullState.floatValue += available.y * 0.5f
+                        Offset(0f, available.y)
+                    }
+                    available.y < 0f && pullState.floatValue > 0f -> {
+                        val consumed = minOf(pullState.floatValue * 2f, -available.y)
+                        pullState.floatValue -= consumed * 0.5f
+                        Offset(0f, -consumed)
+                    }
+                    else -> Offset.Zero
+                }
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.Drag && available.y > 0f && !isLoadingNow) {
+                    pullState.floatValue += available.y * 0.5f
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullState.floatValue >= pullThresholdPx && !isLoadingNow) {
+                    Haptics.play(activity, Haptics.TAP)
+                    refreshNow()
+                }
+                pullState.floatValue = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    // 接近底部自动续翻（仅当前页，邻页不抢请求）。
+    val isActiveNow by rememberUpdatedState(isActive)
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            last >= info.totalItemsCount - 6 && info.totalItemsCount > 0
+        }.collect { nearEnd ->
+            if (nearEnd && isActiveNow && notes.isNotEmpty() && cursor.isNotBlank()) {
+                load(refresh = false)
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         when {
             notes.isEmpty() && loading -> CenterHint(
                 "获取中…" + if (showDiag) "\n" + diag else "",
@@ -793,7 +836,6 @@ private fun FeedScreen(
                 }
             }
         }
-        }
         if (pullState.floatValue > 8f && !loading) {
             Text(
                 text = if (pullState.floatValue >= pullThresholdPx) "松开刷新" else "下拉刷新",
@@ -801,7 +843,6 @@ private fun FeedScreen(
                 fontSize = 12.sp,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .zIndex(1f)
                     .padding(top = contentTopPadding - 24.dp)
             )
         }
@@ -812,7 +853,6 @@ private fun FeedScreen(
                 fontSize = 12.sp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .zIndex(1f)
                     .padding(bottom = 84.dp)
             )
         }
@@ -994,6 +1034,8 @@ private fun DetailScreen(
     val images = note.imageUrls.ifEmpty { listOf(note.coverUrl) }
         .filter { it.isNotBlank() }
     var viewerIndex by remember(seed.id) { mutableStateOf<Int?>(null) }
+    // 长按图片先询问是否下载，确认才走保存管线。
+    var pendingSaveIndex by remember(seed.id) { mutableStateOf<Int?>(null) }
     // 发评论：composerTarget 为 null 发一级评论，非 null 回复该评论。
     var composerOpen by remember(seed.id) { mutableStateOf(false) }
     var composerTarget by remember(seed.id) { mutableStateOf<RudaComment?>(null) }
@@ -1152,9 +1194,31 @@ private fun DetailScreen(
                 images = images,
                 initialIndex = startIndex.coerceIn(0, images.lastIndex),
                 onClose = { viewerIndex = null },
-                onDownload = onDownload
+                onDownload = onDownload,
+                dark = state.dark,
+                brandColor = state.brandColor
             )
         }
+    }
+
+    pendingSaveIndex?.let { saveIndex ->
+        SaveImageConfirmDialog(
+            dark = state.dark,
+            brandColor = state.brandColor,
+            onConfirmCurrent = {
+                pendingSaveIndex = null
+                images.getOrNull(saveIndex)?.let { url ->
+                    saveNoteImage(activity, note, url, saveIndex, onDownload)
+                }
+            },
+            onConfirmAll = {
+                pendingSaveIndex = null
+                downloadNote(note, onDownload) {
+                    Toast.makeText(activity, "没有可下载的直链", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { pendingSaveIndex = null }
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1249,9 +1313,8 @@ private fun DetailScreen(
                                                 viewerIndex = page
                                             },
                                             onLongClick = {
-                                                saveNoteImage(
-                                                    activity, note, images[page], page, onDownload
-                                                )
+                                                Haptics.play(activity, Haptics.TAP)
+                                                pendingSaveIndex = page
                                             }
                                         )
                                 )
@@ -1694,8 +1757,11 @@ private fun FullscreenImageViewer(
     images: List<String>,
     initialIndex: Int,
     onClose: () -> Unit,
-    onDownload: (String, String, String) -> Unit
+    onDownload: (String, String, String) -> Unit,
+    dark: Boolean,
+    brandColor: Int
 ) {
+    var pendingSaveIndex by remember { mutableStateOf<Int?>(null) }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -1721,7 +1787,8 @@ private fun FullscreenImageViewer(
                     onScaleChange = { currentScale = it },
                     onTap = onClose,
                     onLongPress = {
-                        saveNoteImage(activity, note, images[page], page, onDownload)
+                        Haptics.play(activity, Haptics.TAP)
+                        pendingSaveIndex = page
                     }
                 )
             }
@@ -1750,6 +1817,104 @@ private fun FullscreenImageViewer(
                     .clickable { onClose() }
                     .padding(horizontal = 11.dp, vertical = 6.dp)
             )
+        }
+    }
+    pendingSaveIndex?.let { saveIndex ->
+        SaveImageConfirmDialog(
+            dark = dark,
+            brandColor = brandColor,
+            onConfirmCurrent = {
+                pendingSaveIndex = null
+                images.getOrNull(saveIndex)?.let { url ->
+                    saveNoteImage(activity, note, url, saveIndex, onDownload)
+                }
+            },
+            onConfirmAll = {
+                pendingSaveIndex = null
+                downloadNote(note, onDownload) {
+                    Toast.makeText(activity, "没有可下载的直链", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { pendingSaveIndex = null }
+        )
+    }
+}
+
+// 长按图片询问是否下载：确认才保存原图，取消/点外关闭不下载。
+@Composable
+private fun SaveImageConfirmDialog(
+    dark: Boolean,
+    brandColor: Int,
+    onConfirmCurrent: () -> Unit,
+    onConfirmAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = rudaPageColors(dark, brandColor)
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.card)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+        ) {
+            Text(
+                text = "下载这张图片？",
+                color = colors.primaryText,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "将保存无水印原图到 下载/ruda",
+                color = colors.secondaryText,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.brand)
+                    .clickable { onConfirmCurrent() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "下载当前图片",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.selectedChip)
+                    .clickable { onConfirmAll() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "下载全部图片",
+                    color = colors.primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onDismiss() }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = "取消", color = colors.secondaryText, fontSize = 15.sp)
+            }
         }
     }
 }
@@ -1962,7 +2127,9 @@ internal fun Modifier.liquidGlass(
         blur(blurDp.dp.toPx())
         lens(lensDp.dp.toPx(), (lensDp * 1.6f).dp.toPx(), chromaticAberration = true)
     },
-    highlight = { Highlight.Default.copy(alpha = 1f) },
+    // 高光用 Plain 均匀描边：Default 是 45° 方向性 shader，强度在左上/右下角
+    // 峰值叠加成一颗白点（详情顶/底栏左上角伪影），Plain 无热点只留均匀 rim。
+    highlight = { Highlight.Plain.copy(alpha = 0.55f) },
     shadow = { Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.22f)) },
     innerShadow = { InnerShadow(radius = 7.dp) },
     onDrawSurface = { drawRect((if (dark) Color(30, 30, 32) else Color.White).copy(alpha = surfaceAlpha)) }

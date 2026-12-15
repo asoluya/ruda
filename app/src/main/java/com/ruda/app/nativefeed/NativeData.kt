@@ -127,7 +127,7 @@ internal fun rudaNoWatermarkUrl(raw: String, maxWidth: Int = 0): String {
     val formatSuffix = if (maxWidth > 0) {
         "?imageView2/2/w/$maxWidth/format/jpg"
     } else {
-        "?imageView2/format/jpg"
+        "?imageView2/2/format/jpg"
     }
     if (host.startsWith("sns-webpic")) {
         val fileId = path.substringAfterLast('/')
