@@ -135,6 +135,7 @@ import androidx.compose.ui.platform.ComposeView;
                 private boolean loginGateActive;
                 private boolean loginGatePolling;
                 private boolean captchaConfirmPending;
+                private boolean loginUiSeen;
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
@@ -612,7 +613,11 @@ import androidx.compose.ui.platform.ComposeView;
                     return false;
                 }
 
-                /* 登录页期间轮询 cookie：SPA 登录成功不一定触发整页加载 */
+                /* 登录页期间轮询：SPA 登录成功不一定触发整页加载。
+                   cookie 单独不算登录成功——游客/残留 web_session 也在，
+                   只看 cookie 会在进登录页约 1 秒后误退闸门，落到官方
+                   扫码网页。须 DOM 佐证：官方登录框（扫码/手机号 tab）
+                   已消失才退出；登录框还没出现过且仍在 /login 时继续等。 */
                 private void startLoginGatePoll() {
                     if (this.loginGatePolling || this.webView == null) return;
                     this.loginGatePolling = true;
@@ -625,8 +630,7 @@ import androidx.compose.ui.platform.ComposeView;
                                 return;
                             }
                             if (MainActivity.this.hasLoginCookie()) {
-                                MainActivity.this.exitLoginGate();
-                                MainActivity.this.loginGatePolling = false;
+                                MainActivity.this.verifyLoginGateExit(this);
                                 return;
                             }
                             MainActivity.this.webView.postDelayed(this, 1500L);
@@ -634,9 +638,66 @@ import androidx.compose.ui.platform.ComposeView;
                     }, 1500L);
                 }
 
+                private void verifyLoginGateExit(final Runnable poll) {
+                    if (this.webView == null) {
+                        this.loginGatePolling = false;
+                        return;
+                    }
+                    this.webView.evaluateJavascript(
+                            "(function(){try{var t=document.body"
+                            + "?document.body.innerText:'';"
+                            + "var ui=(t.indexOf('扫码登录')>=0"
+                            + "||t.indexOf('手机号登录')>=0"
+                            + "||t.indexOf('验证码登录')>=0)?1:0;"
+                            + "return JSON.stringify({loginUi:ui,"
+                            + "url:location.pathname});}"
+                            + "catch(e){return JSON.stringify({loginUi:1});}})();",
+                            new ValueCallback<String>() {
+                                @Override
+                                public void onReceiveValue(String value) {
+                                    if (!MainActivity.this.loginGateActive
+                                            || MainActivity.this.isFinishing()) {
+                                        MainActivity.this.loginGatePolling = false;
+                                        return;
+                                    }
+                                    JSONObject o = MainActivity.this
+                                            .parseJsJson(value);
+                                    boolean loginUi = o == null
+                                            || o.optInt("loginUi") == 1;
+                                    String url = o == null ? ""
+                                            : o.optString("url", "");
+                                    if (loginUi) {
+                                        MainActivity.this.loginUiSeen = true;
+                                    }
+                                    boolean canExit = !loginUi
+                                            && (MainActivity.this.loginUiSeen
+                                            || !url.contains("/login"));
+                                    if (canExit
+                                            && MainActivity.this
+                                                    .hasLoginCookie()) {
+                                        AppLog.i("Login",
+                                                "gate exit verified, url="
+                                                + url);
+                                        MainActivity.this.exitLoginGate();
+                                        MainActivity.this.loginGatePolling
+                                                = false;
+                                        return;
+                                    }
+                                    if (MainActivity.this.webView != null) {
+                                        MainActivity.this.webView
+                                                .postDelayed(poll, 1500L);
+                                    } else {
+                                        MainActivity.this.loginGatePolling
+                                                = false;
+                                    }
+                                }
+                            });
+                }
+
                 private void enterLoginGate() {
                     this.loginGateActive = true;
                     this.webLoginFallback = false;
+                    this.loginUiSeen = false;
                     this.loginState.reset();
                 }
 
@@ -683,6 +744,7 @@ import androidx.compose.ui.platform.ComposeView;
                         + "'button,a,div,span,p,li,[role=button],input[type=button],input[type=submit]');"
                         + "var best=null,bestScore=1e18;"
                         + "for(var i=0;i<els.length;i++){if(!vis(els[i]))continue;"
+                        + "if(isAgreeLink(els[i]))continue;"
                         + "var t=norm(els[i].textContent||els[i].value"
                         + "||els[i].getAttribute('aria-label')||'');if(!t||t.length>24)continue;"
                         + "for(var j=0;j<texts.length;j++){var want=norm(texts[j]);"
@@ -695,15 +757,39 @@ import androidx.compose.ui.platform.ComposeView;
                         + "return best;}"
                         + "function ancestor(e,levels){var r=e;"
                         + "for(var k=0;k<levels&&r&&r.parentElement;k++)r=r.parentElement;return r;}"
-                        + "function clickEl(e){try{e.scrollIntoView({block:'center'});}catch(err){}"
+                        + "function isAgreeLink(e){if(!e||e.tagName!=='A')return false;"
+                        + "var h='';try{h=decodeURIComponent(e.href||'');}"
+                        + "catch(err){h=e.href||'';}"
+                        + "return /agree|agreement|protocol|privacy|terms|policy/i.test(h)"
+                        + "||h.indexOf('用户协议')>=0||h.indexOf('隐私政策')>=0;}"
+                        + "function clickEl(e){if(!e||isAgreeLink(e))return;"
+                        + "try{e.scrollIntoView({block:'center'});}catch(err){}"
                         + "if(e.click)e.click();else e.dispatchEvent("
                         + "new MouseEvent('click',{bubbles:true}));}"
+                        /* 只勾协议行内的框：全页乱勾可能点中旁边的协议链接
+                           把垫底页导航进协议页；框在 <a> 内时改设值+事件，
+                           不 click，避免触发链接默认跳转。 */
                         + "function agree(){var cs=document.querySelectorAll('input[type=checkbox]');"
-                        + "for(var i=0;i<cs.length;i++){if(vis(cs[i])&&!cs[i].checked)cs[i].click();}}"
+                        + "for(var i=0;i<cs.length;i++){var c=cs[i];if(c.checked)continue;"
+                        + "var box=ancestor(c,4);var bt=box?(box.textContent||''):'';"
+                        + "if(bt.indexOf('协议')<0&&bt.indexOf('同意')<0"
+                        + "&&bt.indexOf('隐私')<0)continue;"
+                        + "var inLink=false;for(var a=c.parentElement;a;a=a.parentElement)"
+                        + "{if(isAgreeLink(a)){inLink=true;break;}}"
+                        + "if(inLink){c.checked=true;"
+                        + "c.dispatchEvent(new Event('input',{bubbles:true}));"
+                        + "c.dispatchEvent(new Event('change',{bubbles:true}));}"
+                        + "else c.click();}}"
                         + "function pageText(){return document.body?document.body.innerText:'';}"
+                        /* 滑块判定须在视口内：官方页预载的验证节点常在屏外/
+                           折叠区，旧判定只看尺寸与 computed style 会误判，
+                           概率性自动切网页登录。 */
                         + "function captcha(t){var els=document.querySelectorAll('div,span,p');"
+                        + "var vw=window.innerWidth||0,vh=window.innerHeight||0;"
                         + "for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;"
                         + "var r=e.getBoundingClientRect();if(r.width<40||r.height<10)continue;"
+                        + "var cx=r.left+r.width/2,cy=r.top+r.height/2;"
+                        + "if(cx<0||cy<0||cx>vw||cy>vh)continue;"
                         + "var x=(e.textContent||'').trim();if(x.length>60)continue;"
                         + "if(x.indexOf('滑块验证')>=0||x.indexOf('安全验证')>=0"
                         + "||x.indexOf('图形验证码')>=0||x.indexOf('拖动滑块')>=0)return true;}"
@@ -827,23 +913,31 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 private void probeLoginError() {
-                    if (!this.loginGateActive || this.webView == null) return;
-                    if (hasLoginCookie()) {
-                        exitLoginGate();
-                        return;
-                    }
+                    if (!this.loginGateActive || this.webLoginFallback
+                            || this.webView == null) return;
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "var t=pageText();if(captcha(t))return JSON.stringify({captcha:1});"
+                            + "var ui=(t.indexOf('扫码登录')>=0||t.indexOf('手机号登录')>=0"
+                            + "||t.indexOf('验证码登录')>=0)?1:0;"
                             + "var errs=['验证码错误','验证码不正确','验证码已过期','手机号格式','操作频繁',"
                             + "'发送频繁','账号异常','登录失败','网络异常'];"
                             + "for(var i=0;i<errs.length;i++){if(t.indexOf(errs[i])>=0)"
-                            + "return JSON.stringify({msg:errs[i]});}"
-                            + "return JSON.stringify({});}catch(e){return JSON.stringify({});}})();";
+                            + "return JSON.stringify({msg:errs[i],loginUi:ui});}"
+                            + "return JSON.stringify({loginUi:ui});}"
+                            + "catch(e){return JSON.stringify({loginUi:1});}})();";
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
                             JSONObject o = parseJsJson(value);
                             if (o == null) return;
+                            if (o.optInt("loginUi") == 1) {
+                                MainActivity.this.loginUiSeen = true;
+                            } else if (MainActivity.this.hasLoginCookie()
+                                    && MainActivity.this.loginUiSeen) {
+                                // 登录框已消失 + cookie：真登录成功
+                                MainActivity.this.exitLoginGate();
+                                return;
+                            }
                             if (o.optInt("captcha") == 1) {
                                 // 二次确认：900ms 后仍检出才切网页，防瞬时 DOM 误判。
                                 if (!MainActivity.this.captchaConfirmPending) {
@@ -875,7 +969,11 @@ import androidx.compose.ui.platform.ComposeView;
                         return;
                     }
                     if (o.optInt("captcha") == 1) {
-                        openWebLoginFallback("需要完成安全验证");
+                        // 单次检出不直接切网页：走 probe 二次确认
+                        // （900ms 后仍检出才切），防瞬时/预载 DOM 误判。
+                        this.captchaConfirmPending = false;
+                        this.loginState.setStatus("");
+                        probeLoginError();
                         return;
                     }
                     if (o.optInt("ok") == 1) {
@@ -967,11 +1065,43 @@ import androidx.compose.ui.platform.ComposeView;
                     });
                 }
 
-                /* /login 若只落到发现页没弹登录框，代点官方「登录」按钮 */
+                /* /login 若只落到发现页没弹登录框，代点官方「登录」按钮。
+                   不在闸门时若官方登录框已弹出（冷启动残留游客 cookie
+                   误判已登录、或会话过期），入闸门盖原生登录页，
+                   不把官方扫码网页露出来。 */
                 private void ensureLoginUi() {
-                    if (!this.loginGateActive || this.webView == null) return;
-                    if (hasLoginCookie()) {
-                        exitLoginGate();
+                    if (this.webView == null) return;
+                    if (!this.loginGateActive) {
+                        this.webView.evaluateJavascript(
+                                "(function(){try{var t=document.body"
+                                + "?document.body.innerText:'';"
+                                + "return (t.indexOf('扫码登录')>=0"
+                                + "||t.indexOf('手机号登录')>=0"
+                                + "||t.indexOf('验证码登录')>=0)"
+                                + "?'1':'0';}catch(e){return '0';}})();",
+                                new ValueCallback<String>() {
+                                    @Override
+                                    public void onReceiveValue(String value) {
+                                        if (value != null
+                                                && value.contains("1")
+                                                && !MainActivity.this
+                                                        .loginGateActive
+                                                && !MainActivity.this
+                                                        .isFinishing()) {
+                                            AppLog.i("Login",
+                                                    "login modal seen "
+                                                    + "outside gate, enter");
+                                            MainActivity.this
+                                                    .enterLoginGate();
+                                            MainActivity.this.loginUiSeen
+                                                    = true;
+                                            MainActivity.this
+                                                    .updateNativeVisibility();
+                                            MainActivity.this
+                                                    .startLoginGatePoll();
+                                        }
+                                    }
+                                });
                         return;
                     }
                     this.webView.evaluateJavascript(
@@ -1218,6 +1348,11 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
 /* 393 */       private boolean hasAcceptedAgreement() {
+                    // 免责/EULA 页已去除（启动直进）：新装 pref 恒 false
+                    // 会把原生层/悬浮球全拦掉，只剩网页模式。恒放行。
+                    if (true) {
+                        return true;
+                    }
 /* 394 */           SharedPreferences sharedPreferences = getSharedPreferences("ruda_prefs", BLOB_PREPARING);
 /* 395 */           if (sharedPreferences.getBoolean(PREF_AGREEMENT_ACCEPTED, false)) {
                         return true;
@@ -3122,6 +3257,7 @@ import androidx.compose.ui.platform.ComposeView;
                                         }
                                     });
                     this.loginView.setVisibility(View.GONE);
+                    this.loginView.setElevation(dp(24));
                     this.contentHost.addView(this.loginView,
                             new FrameLayout.LayoutParams(-1, -1));
 /* 2106 */          updateSettingsBallVisibility();
@@ -3574,6 +3710,10 @@ import androidx.compose.ui.platform.ComposeView;
 /* 2533 */          if (uri == null || (scheme = uri.getScheme()) == null || "about".equalsIgnoreCase(scheme)) {
 /* 2538 */              return;
                     }
+                    if (isAgreementUrl(uri)) {
+                        closePopupWebView(webView);
+                        return;
+                    }
 /* 2540 */          closePopupWebView(webView);
 /* 2541 */          String host = uri.getHost();
                     if (host != null && isInternalHost(host)
@@ -3801,6 +3941,32 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 /* JADX INFO: Access modifiers changed from: private */
+                /* 原生登录闸门期（未切网页兜底）拦截协议页导航：
+                   JS 代点/误触把垫底页带进《用户协议》后，一旦切网页
+                   兜底用户就落在协议页。只拦协议类地址，登录跳转不受影响。 */
+                private boolean isAgreementUrl(Uri uri) {
+                    if (!this.loginGateActive || this.webLoginFallback
+                            || uri == null) {
+                        return false;
+                    }
+                    String host = uri.getHost();
+                    String path = uri.getPath();
+                    String all = ((host == null ? "" : host) + " "
+                            + (path == null ? "" : path))
+                            .toLowerCase(Locale.ROOT);
+                    boolean hit = all.contains("agree")
+                            || all.contains("protocol")
+                            || all.contains("privacy")
+                            || all.contains("terms")
+                            || all.contains("policy");
+                    if (hit) {
+                        AppLog.i("Login", "block agreement nav: "
+                                + AppLog.safeUrl(uri.toString()));
+                    }
+                    return hit;
+                }
+
+                /* JADX INFO: Access modifiers changed from: private */
 /* 2755 */      public boolean handleUri(Uri uri) {
                     String scheme;
                     String host;
@@ -3809,6 +3975,9 @@ import androidx.compose.ui.platform.ComposeView;
 /* 2756 */              return false;
                     }
 /* 2763 */          if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                        if (isAgreementUrl(uri)) {
+                            return true;
+                        }
 /* 2764 */              String host3 = uri.getHost();
                         return host3 == null || !isInternalHost(host3);
                     }
