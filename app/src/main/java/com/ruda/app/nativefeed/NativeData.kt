@@ -1155,6 +1155,184 @@ class SignBridge(context: Context) {
         }
     }
 
+    // SSR 评论兜底：详情状态树 noteDetailMap[id].comments 常直出
+    // 首屏评论（list+cursor+hasMore），官方页久置/风控时 comment/page
+    // 不发也能先渲染。深搜 comments/comment_list 数组兜底，条目须
+    // 带 content/text 与 user 类字段才认，防把笔记列表误当评论。
+    // 回传统一成 {data:{comments,cursor,has_more}}，parseCommentPage 直吃。
+    fun readInitialComments(noteId: String, onDone: (JSONObject?) -> Unit) {
+        val js = """
+(function(){
+  try{
+    if(location.href.indexOf(${JSONObject.quote(noteId)})<0) return '';
+    var root=window.__INITIAL_STATE__;
+    if(!root) return '';
+    function unwrap(o){return (o&&o.value!==undefined)?o.value:
+      ((o&&o._value!==undefined)?o._value:o);}
+    function isComment(it){
+      if(!it||typeof it!=='object'||Array.isArray(it)) return false;
+      var body=it.content||it.text||it.comment_content;
+      var user=it.user_info||it.user||it.author||it.sender;
+      return !!(body&&user&&(it.id||it.comment_id||it.commentId));
+    }
+    function pack(container){
+      var list=null,cursor='',hasMore=false;
+      if(Array.isArray(container)) list=container;
+      else if(container&&typeof container==='object'){
+        list=container.list||container.comments||container.comment_list||null;
+        cursor=container.cursor||container.next_cursor||'';
+        hasMore=!!(container.has_more||container.hasMore);
+      }
+      list=unwrap(list);
+      if(!Array.isArray(list)||!list.length) return null;
+      var hits=0;
+      for(var i=0;i<list.length;i++){ if(isComment(list[i])) hits++; }
+      if(hits<Math.max(1,list.length-1)) return null;
+      return {data:{comments:list,cursor:String(cursor||''),
+        has_more:hasMore}};
+    }
+    var direct=null;
+    try{
+      var entry=root.note&&root.note.noteDetailMap&&
+        root.note.noteDetailMap[${JSONObject.quote(noteId)}];
+      if(entry) direct=pack(unwrap(entry.comments))||
+        pack(unwrap(entry.comment))||pack(entry);
+    }catch(e){}
+    if(direct) return JSON.stringify(direct);
+    var seen=[],found=null;
+    function walk(o,d){
+      if(found||!o||typeof o!=='object'||d>9||seen.indexOf(o)>=0) return;
+      seen.push(o);
+      if(!Array.isArray(o)){
+        var keys=['comments','comment_list','commentList'];
+        for(var i=0;i<keys.length;i++){
+          if(o[keys[i]]!==undefined){
+            var packed=pack(unwrap(o[keys[i]]));
+            if(packed){ found=packed; return; }
+          }
+        }
+      }
+      for(var k in o){ walk(o[k],d+1); if(found) return; }
+    }
+    walk(root,0);
+    return found?JSON.stringify(found):'';
+  }catch(e){ return ''; }
+})()
+"""
+        evalJs(js) { text ->
+            val obj = if (text.isBlank()) null
+                else runCatching { JSONObject(text) }.getOrNull()
+            if (obj != null) stage("SSR评论命中 id=" + noteId +
+                " 条数=" + (obj.optJSONObject("data")
+                    ?.optJSONArray("comments")?.length() ?: 0))
+            onDone(obj)
+        }
+    }
+
+    // 评论探针：comment/page 不发时先实测桥页真实状态。pageTag 是
+    // 原生侧记账，官方 SPA 自己跳走（登录框/风控页/回 explore）后
+    // pageTag 仍停在 detail，旧逻辑只滚动一个不在详情的页面，
+    // 永远触发不了评论懒加载。探针回当前 URL、captcha/登录痕迹、
+    // 评论 DOM 与状态树评论条数，进 stage 与错误信息供截图定位。
+    fun probeDetailPage(noteId: String, onDone: (String) -> Unit) {
+        val js = """
+(function(){
+  try{
+    var id=${JSONObject.quote(noteId)};
+    var bodyText=(document.body?document.body.innerText:'')||'';
+    var captcha=location.href.indexOf('captcha')>=0||
+      !!document.querySelector('[class*="captcha"],[id*="captcha"],iframe[src*="captcha"]')||
+      bodyText.indexOf('滑块')>=0||bodyText.indexOf('安全验证')>=0;
+    var login=location.href.indexOf('login')>=0||
+      !!document.querySelector('[class*="login-container"],[class*="login-modal"]');
+    var commentDom=document.querySelectorAll(
+      '[class*="comment-item"],[class*="comments-container"],[class*="comment-list"]').length;
+    var stateComments=-1;
+    try{
+      var root=window.__INITIAL_STATE__;
+      var entry=root&&root.note&&root.note.noteDetailMap&&
+        root.note.noteDetailMap[id];
+      var c=entry&&entry.comments;
+      if(c&&c.value!==undefined) c=c.value;
+      if(Array.isArray(c)) stateComments=c.length;
+      else if(c&&Array.isArray(c.list)) stateComments=c.list.length;
+      else if(entry) stateComments=0;
+    }catch(e){}
+    return 'url='+location.pathname+
+      ' onDetail='+(location.href.indexOf(id)>=0)+
+      ' captcha='+captcha+' login='+login+
+      ' commentDom='+commentDom+' stateComments='+stateComments+
+      ' ready='+document.readyState+
+      ' scrollH='+(document.body?document.body.scrollHeight:0);
+  }catch(e){ return 'probe-err:'+e; }
+})()
+"""
+        evalJs(js) { text ->
+            val summary = text.ifBlank { "probe-empty" }
+            stage("评论探针 " + summary + " paths=[" + capturedPaths() + "]")
+            onDone(summary)
+        }
+    }
+
+    // 评论强触发：旧 scrollToComments 只滚窗口与容器，官方评论区
+    // 靠 IntersectionObserver 懒加载，隐藏 WebView 里程序化
+    // scrollTop 常不触发 IO；锚点匹配还可能命中祖先大容器。
+    // 现：精确找评论标题叶子 scrollIntoView 并派发点击，滚评论
+    // 容器与窗口到底，补 wheel/touchmove 事件，重复两轮。
+    fun pokeComments(noteId: String, onDone: ((String) -> Unit)? = null) {
+        val js = """
+(function(){
+  try{
+    var id=${JSONObject.quote(noteId)};
+    if(location.href.indexOf(id)<0) return 'wrong-page:'+location.pathname;
+    var anchor=null;
+    var els=document.querySelectorAll('div,span,h2,h3,a,button');
+    for(var i=0;i<els.length;i++){
+      if(els[i].children.length>2) continue;
+      var t=(els[i].textContent||'').trim();
+      if(t==='评论'||/^共\s*\d+\s*条评论$/.test(t)){ anchor=els[i]; break; }
+    }
+    var box=document.querySelector(
+      '[class*="comments-container"],[class*="comment-list"],[class*="note-scroller"],[class*="detail"]');
+    function round(f){
+      if(anchor) anchor.scrollIntoView({block:'start'});
+      var H=document.body?document.body.scrollHeight:0;
+      window.scrollTo(0,H*f);
+      window.dispatchEvent(new Event('scroll'));
+      try{window.dispatchEvent(new WheelEvent('wheel',{deltaY:1200,bubbles:true}));}catch(e){}
+      try{window.dispatchEvent(new TouchEvent('touchmove',{bubbles:true}));}catch(e){}
+      var sc=document.querySelectorAll('*');
+      for(var j=0;j<sc.length;j++){
+        var e=sc[j];
+        if(e.scrollHeight>e.clientHeight+200){
+          e.scrollTop=e.scrollHeight*f;
+          e.dispatchEvent(new Event('scroll',{bubbles:true}));
+        }
+      }
+      if(box){ box.scrollTop=box.scrollHeight*f; }
+    }
+    round(0.85);
+    setTimeout(function(){ round(1.0); },450);
+    setTimeout(function(){
+      if(anchor){
+        ['pointerdown','mousedown','pointerup','mouseup'].forEach(function(t){
+          try{anchor.dispatchEvent(new MouseEvent(t,
+            {bubbles:true,cancelable:true,view:window}));}catch(e){}
+        });
+      }
+      round(1.0);
+    },900);
+    return 'poked anchor='+(anchor?(anchor.textContent||'').trim().slice(0,20):'none')+
+      ' box='+(box?String(box.className||'').slice(0,40):'none');
+  }catch(e){ return 'err:'+e; }
+})()
+"""
+        evalJs(js) { text ->
+            if (text.isNotBlank()) stage("评论强触发 " + text)
+            onDone?.invoke(text)
+        }
+    }
+
     // 最近一次导航时刻：同详情页去重只认新鲜导航。主页停留过久
     // 再进同一笔记时桥页可能已冻结/会话过期，只滚动触发评论懒加载
     // 永远不发 comment/page（真机「获取中」卡住），过期必须重载。
@@ -2182,6 +2360,42 @@ class RudaNativeApi(private val bridge: SignBridge) {
         round: Int,
         onDone: (Result<CommentPage>) -> Unit
     ) {
+        val handler = Handler(Looper.getMainLooper())
+        var done = false
+        fun finish(result: Result<CommentPage>) {
+            if (done) return
+            done = true
+            onDone(result)
+        }
+        // 首屏 SSR 评论竞速：状态树直出就直接渲染，不等
+        // comment/page。桥页久置/风控时官方常不发评论请求，
+        // 但 SSR 首屏评论还在状态树里（截图 paths 带
+        // redcaptcha 即此景）。翻页（cursor 非空）不走 SSR，
+        // 状态树只有首屏，拿它冒充下一页会重复。
+        if (cursor.isBlank()) {
+            var polls = 0
+            fun pollSsr() {
+                if (done) return
+                bridge.readInitialComments(note.id) { obj ->
+                    if (done) return@readInitialComments
+                    val page = obj?.let { parseCommentPage(it) }
+                    if (page != null && page.comments.isNotEmpty()) {
+                        bridge.cancelCapture("/api/sns/web/v2/comment/page")
+                        bridge.reportStage("评论走 SSR 状态树 条数=" +
+                            page.comments.size)
+                        finish(Result.success(page))
+                        return@readInitialComments
+                    }
+                    polls++
+                    if (polls < 8) {
+                        handler.postDelayed({ pollSsr() }, 2_500L)
+                    }
+                }
+            }
+            handler.postDelayed({ pollSsr() }, 600L)
+        }
+        var triggers = 0
+        var pulledBack = false
         bridge.awaitCapture(
             path = "/api/sns/web/v2/comment/page",
             match = { cap ->
@@ -2189,31 +2403,76 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     (cursor.isBlank() || cap.url.contains(cursor) ||
                         cap.url.contains(enc(cursor)) || cap.reqBody.contains(cursor))
             },
-            // 评论区在详情页下方懒加载：首屏也要反复滚动触发，
-            // 原实现 cursor 为空时 trigger 什么都不做，官方永不发请求。
+            // 评论区在详情页下方懒加载：首屏也要反复触发。
+            // 触发轮换：强触发滚评论区/点锚点，与探针核对桥页
+            // 真实 URL——pageTag 说 detail 但官方 SPA 已跳走时
+            // 探针报 wrong-page，立即 freshNavigate 拉回详情，
+            // 不再对着错页面滚动干等满超时。
             retrigger = true,
             trigger = {
-                if (bridge.pageTag != "detail:" + note.id) navigateDetail(note)
-                else scrollToComments()
+                triggers++
+                when {
+                    bridge.pageTag != "detail:" + note.id ->
+                        navigateDetail(note)
+                    triggers % 3 == 0 -> bridge.probeDetailPage(note.id) { probe ->
+                        if (!done && !pulledBack &&
+                            probe.contains("onDetail=false")) {
+                            // 只拉回一次：登录/风控重定向时反复重载
+                            // 只会加深风控，剩下的交给超时探针报错。
+                            pulledBack = true
+                            bridge.reportStage("评论探针发现桥不在详情页，拉回重载")
+                            bridge.freshNavigate(
+                                detailUrl(note), "detail:" + note.id)
+                        } else if (!done) {
+                            bridge.pokeComments(note.id)
+                        }
+                    }
+                    else -> bridge.pokeComments(note.id)
+                }
             },
             pathMatch = { it.contains("comment/page") },
             timeoutMs = if (round == 0) 18_000L else 25_000L
         ) { result ->
+            if (done) return@awaitCapture
             val err = result.exceptionOrNull() as? NativeApiException
-            if (result.isFailure && round == 0 &&
-                err?.kind == NativeErrorKind.TIMEOUT
-            ) {
-                // 超时自愈一轮（同 homefeed）：桥页停在旧会话/冻结页
-                // 时滚动怎么触发都不发 comment/page，整页以当前
-                // cookie 重载详情再等，不让用户对着「获取中」干等
-                // 满 30 秒再手动重试。重载会清旧缓冲，详情正文已
-                // 渲染不受影响。
-                bridge.reportStage("评论超时，重载详情再劫持一次")
-                bridge.freshNavigate(detailUrl(note), "detail:" + note.id)
-                Handler(Looper.getMainLooper()).postDelayed(
-                    { commentsRound(note, cursor, 1, onDone) }, 1_200L)
+            if (result.isFailure && err?.kind == NativeErrorKind.TIMEOUT) {
+                // 超时先探针实测再决定：SSR 有评论直接交；
+                // captcha/登录页把探针结果带进错误信息；
+                // 其余整页重载详情再劫持一轮，重载后强触发
+                // 点评论锚点+滚到底（pokeComments 内置三轮）。
+                bridge.probeDetailPage(note.id) { probe ->
+                    if (done) return@probeDetailPage
+                    bridge.readInitialComments(note.id) { obj ->
+                        if (done) return@readInitialComments
+                        val page = if (cursor.isBlank()) {
+                            obj?.let { parseCommentPage(it) }
+                        } else null
+                        when {
+                            page != null && page.comments.isNotEmpty() -> {
+                                bridge.reportStage("评论超时后走 SSR 条数=" +
+                                    page.comments.size + " 探针 " + probe)
+                                finish(Result.success(page))
+                            }
+                            round == 0 -> {
+                                bridge.reportStage("评论超时，重载详情再劫持一次 探针 " +
+                                    probe)
+                                bridge.freshNavigate(
+                                    detailUrl(note), "detail:" + note.id)
+                                handler.postDelayed({
+                                    bridge.pokeComments(note.id)
+                                    commentsRound(note, cursor, 1) { finish(it) }
+                                }, 1_800L)
+                            }
+                            else -> finish(Result.failure(NativeApiException(
+                                NativeErrorKind.TIMEOUT, "comment-timeout",
+                                "评论没截获到 探针 " + probe +
+                                    " paths=[" + bridge.capturedPaths() + "]"
+                            )))
+                        }
+                    }
+                }
             } else {
-                onDone(result.map { parseCommentPage(it) })
+                finish(result.map { parseCommentPage(it) })
             }
         }
     }
