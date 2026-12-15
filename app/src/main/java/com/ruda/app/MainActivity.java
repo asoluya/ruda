@@ -797,9 +797,12 @@ import androidx.compose.ui.platform.ComposeView;
                         return;
                     }
                     this.webView.evaluateJavascript(
-                            "(function(){try{var t=document.body"
-                            + "?document.body.innerText:'';"
-                            + "var ui=(t.indexOf('扫码登录')>=0"
+                            "(function(){try{" + LOGIN_JS_HELPERS
+                            + "var t=pageText();"
+                            /* 第二步只有验证码框、tab 文案消失
+                               也算登录框在，不累计无框轮次。 */
+                            + "var ui=(findPhoneInput()||hasCodeInput()"
+                            + "||t.indexOf('扫码登录')>=0"
                             + "||t.indexOf('手机号登录')>=0"
                             + "||t.indexOf('验证码登录')>=0||t.indexOf('扫一扫')>=0||t.indexOf('二维码已失效')>=0)?1:0;"
                             + "return JSON.stringify({loginUi:ui,"
@@ -1013,7 +1016,7 @@ import androidx.compose.ui.platform.ComposeView;
                     updateNativeVisibility();
                     if (this.webView != null) {
                         this.webView.loadUrl(LOGIN_URL);
-                        ensureLoginUi();
+                        ensureLoginUi(true);
                         startLoginGatePoll();
                     }
                 }
@@ -1098,6 +1101,36 @@ import androidx.compose.ui.platform.ComposeView;
                         + "for(var i=0;i<ins.length;i++){if(!vis(ins[i]))continue;"
                         + "var ml=ins[i].maxLength;if(ml>=4&&ml<=8&&ml!==11)return ins[i];}"
                         + "return null;}"
+                        /* 发码后官方切第二步：可能只有验证码框
+                           （无手机号框），甚至六格分段输入
+                           （每格 maxlength=1）。旧提交要求
+                           手机号+验证码框同时在，分段格也认不出，
+                           于是 summon 空转报「登录框未打开」。
+                           统一走 hasCodeInput/fillCode/codeLen。 */
+                        + "function codeBoxes(){var ins=document.querySelectorAll('input');"
+                        + "var out=[];for(var i=0;i<ins.length;i++){"
+                        + "if(!vis(ins[i]))continue;"
+                        + "if(ins[i].maxLength===1&&ins[i].type!=='checkbox'"
+                        + "&&ins[i].type!=='radio')out.push(ins[i]);}"
+                        + "return out.length>=4?out:[];}"
+                        + "function hasCodeInput(){return !!findCodeInput()"
+                        + "||codeBoxes().length>=4;}"
+                        + "function codeAnchor(){var b=codeBoxes();"
+                        + "return b.length?b[0]:findCodeInput();}"
+                        + "function fillCode(v){var b=codeBoxes();"
+                        + "if(b.length>=4){for(var i=0;i<b.length&&i<v.length;i++)"
+                        + "setVal(b[i],v.charAt(i));return b[0];}"
+                        + "var cin=findCodeInput();if(cin)setVal(cin,v);"
+                        + "return cin;}"
+                        + "function clearCode(){var b=codeBoxes();"
+                        + "if(b.length>=4){for(var i=0;i<b.length;i++)"
+                        + "setVal(b[i],'');return;}"
+                        + "var cin=findCodeInput();if(cin)setVal(cin,'');}"
+                        + "function codeLen(){var b=codeBoxes();"
+                        + "if(b.length>=4){var n=0;for(var i=0;i<b.length;i++)"
+                        + "n+=(b[i].value||'').length;return n;}"
+                        + "var cin=findCodeInput();"
+                        + "return cin?(cin.value||'').length:0;}"
                         + "function setVal(e,v){if(e.value===v)return;try{e.focus();e.select();"
                         + "document.execCommand('insertText',false,v);}catch(err){}"
                         + "if(e.value!==v){var s=Object.getOwnPropertyDescriptor("
@@ -1195,8 +1228,12 @@ import androidx.compose.ui.platform.ComposeView;
                            发码重试只能干等到报「登录框未就绪」。只认精确
                            文案（防点中「登录后查看」之类），取面积最小者；
                            协议链接照旧永不点。 */
-                        /* 框已开（tab 文案在）就不唤起，防点中框内「登录」提交钮 */
-                        + "function summonLogin(){var pt=pageText();"
+                        /* 框已开（tab 文案在）就不唤起，防点中框内「登录」提交钮；
+                           发码后第二步 tab 文案可能消失，只剩验证码框，
+                           输入框在同样算框已开，绝不 summon 打断保活。 */
+                        + "function summonLogin(){"
+                        + "if(findPhoneInput()||hasCodeInput())return false;"
+                        + "var pt=pageText();"
                         + "if(pt.indexOf('扫码登录')>=0||pt.indexOf('手机号登录')>=0"
                         + "||pt.indexOf('验证码登录')>=0||pt.indexOf('扫一扫')>=0||pt.indexOf('二维码已失效')>=0)return false;"
                         + "var want=['登录','立即登录',"
@@ -1375,7 +1412,7 @@ import androidx.compose.ui.platform.ComposeView;
                             + "return JSON.stringify({ok:1,sent:1});"
                             + "if(wasClicked){var se=sendErrorText();"
                             + "if(se)return JSON.stringify({ok:0,msg:se});}"
-                            + "var cin=findCodeInput();"
+                            + "var cin=codeAnchor();"
                             + "if(!cin)switchTab(['手机号登录','手机登录','验证码登录',"
                             + "'短信登录','短信验证码登录']);"
                             + "var inp=findPhoneInput();"
@@ -1389,7 +1426,7 @@ import androidx.compose.ui.platform.ComposeView;
                             + "summoned:summoned?1:0,"
                             + "msg:'登录框未就绪，稍后再试'});}"
                             + "agree();setVal(inp," + JSONObject.quote(phone) + ");agree();"
-                            + "cin=findCodeInput();"
+                            + "cin=codeAnchor();"
                             + "var texts=['获取验证码','发送验证码','获取短信验证码',"
                             + "'发送短信验证码','重新获取','重新发送','发送','获取'];"
                             + "var btn=(cin?findBtn(texts,ancestor(cin,6)):null)"
@@ -1578,22 +1615,34 @@ import androidx.compose.ui.platform.ComposeView;
                        旧版同 tick 填完立刻 btn.click()，官方钮
                        还处禁用闭包，点击被吞且不查禁用直接报 ok，
                        登录请求根本没发，验证必 guest=true。 */
+                    /* 发码后官方多切第二步：只有验证码框
+                       （或六格分段）、无手机号框。旧版要求
+                       两框同在且先 switchTab，框明明开着也
+                       判 noBox，summon 又因 tab 文案在场被
+                       挡下，空转 12 次报「登录框未打开」，
+                       中途 loadUrl 还打断已发码会话。改：
+                       验证码框在即填码提交，手机号框有才填；
+                       两框皆无才切 tab/summon 重唤。 */
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "installLoginNetHook();"
                             + "window.__rudaLoginNet=[];"
-                            + "if(!findPhoneInput())"
+                            + "if(!hasCodeInput()&&!findPhoneInput())"
                             + "switchTab(['手机号登录','验证码登录','短信登录']);"
                             + "var inp=findPhoneInput();"
-                            + "var cin=findCodeInput();"
-                            + "if(!inp||!cin){summonLogin();"
+                            + "var cin=codeAnchor();"
+                            + "if(!cin){var summoned=summonLogin();"
                             + "return JSON.stringify({ok:0,retry:1,noBox:1,"
+                            + "summoned:summoned?1:0,"
+                            + "hasPhone:inp?1:0,url:location.pathname,"
                             + "msg:'登录框未就绪，稍后再试'});}"
-                            + "agree();setVal(inp," + JSONObject.quote(phone) + ");"
-                            + "setVal(cin," + JSONObject.quote(code) + ");agree();"
+                            + "agree();if(inp)setVal(inp,"
+                            + JSONObject.quote(phone) + ");"
+                            + "fillCode(" + JSONObject.quote(code)
+                            + ");agree();"
                             + "var btn=findSubmitBtn(cin);"
                             + "return JSON.stringify({ok:1,filled:1,"
-                            + "pv:(inp.value||'').length,"
-                            + "cv:(cin.value||'').length,"
+                            + "pv:inp?(inp.value||'').length:-1,"
+                            + "cv:codeLen(),seg:codeBoxes().length,"
                             + "ag:agreeChecked(),"
                             + "bd:btn?(btnDisabled(btn)?1:0):-1});"
                             + "}catch(e){return JSON.stringify({ok:0,msg:String(e)});}})();";
@@ -1609,12 +1658,22 @@ import androidx.compose.ui.platform.ComposeView;
                                     && attempt < 11
                                     && MainActivity.this.webView != null
                                     && MainActivity.this.loginGateActive) {
+                                AppLog.i("Login", "submit noBox attempt="
+                                        + attempt + " summoned="
+                                        + o.optInt("summoned")
+                                        + " hasPhone="
+                                        + o.optInt("hasPhone")
+                                        + " url=" + o.optString("url"));
                                 MainActivity.this.loginState
                                         .setStatus("正在打开登录框…");
                                 String url = MainActivity.this.webView
                                         .getUrl();
                                 boolean onLogin = url != null
                                         && url.contains("/login");
+                                /* 框真不在才导航：已发码会话靠
+                                   手机号+验证码在服务端校验，
+                                   重开框填同码仍有效；但只在
+                                   summon 数次无果后走这一步。 */
                                 if (attempt == 4 && !onLogin) {
                                     MainActivity.this.webView
                                             .loadUrl(LOGIN_URL);
@@ -1629,7 +1688,7 @@ import androidx.compose.ui.platform.ComposeView;
                                                                 attempt + 1,
                                                                 gen);
                                             }
-                                        }, 400L + attempt * 300L);
+                                        }, 350L + attempt * 150L);
                                 return;
                             }
                             if (o != null && o.optInt("retry") == 1) {
@@ -1735,27 +1794,34 @@ import androidx.compose.ui.platform.ComposeView;
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "installLoginNetHook();"
                             + "var inp=findPhoneInput();"
-                            + "var cin=findCodeInput();"
-                            + "if(!inp||!cin)return JSON.stringify("
+                            + "var cin=codeAnchor();"
+                            + "if(!cin)return JSON.stringify("
                             + "{ok:0,msg:'登录框已消失'});"
-                            + "if((inp.value||'')!==" + JSONObject.quote(phone)
+                            + "if(inp&&(inp.value||'')!=="
+                            + JSONObject.quote(phone)
                             + ")setVal(inp," + JSONObject.quote(phone) + ");"
-                            + "if((cin.value||'')!==" + JSONObject.quote(code)
-                            + ")setVal(cin," + JSONObject.quote(code) + ");"
+                            + "if(codeLen()!==" + code.length()
+                            + ")fillCode(" + JSONObject.quote(code) + ");"
                             + "agree();"
                             + "var btn=findSubmitBtn(cin);"
+                            /* 分段格填满常自动提交、无登录钮：
+                               按已点击处理等 probe/验证判定。 */
+                            + "if(!btn&&codeBoxes().length>=4"
+                            + "&&codeLen()>=" + code.length() + ")"
+                            + "return JSON.stringify({ok:1,clicked:1,"
+                            + "auto:1,cv:codeLen(),ag:agreeChecked(),bd:0});"
                             + "if(!btn)return JSON.stringify({ok:0,"
-                            + "msg:'未找到登录按钮',cv:(cin.value||'').length,"
+                            + "msg:'未找到登录按钮',cv:codeLen(),"
                             + "ag:agreeChecked()});"
                             + "if(btnDisabled(btn)){"
-                            + "setVal(cin,'');setVal(cin,"
+                            + "clearCode();fillCode("
                             + JSONObject.quote(code) + ");agree();"
                             + "return JSON.stringify({ok:0,retryClick:1,"
-                            + "bd:1,cv:(cin.value||'').length,"
+                            + "bd:1,cv:codeLen(),"
                             + "ag:agreeChecked()});}"
                             + "clickEl(btn);"
                             + "return JSON.stringify({ok:1,clicked:1,"
-                            + "cv:(cin.value||'').length,"
+                            + "cv:codeLen(),"
                             + "ag:agreeChecked(),bd:0});"
                             + "}catch(e){return JSON.stringify({ok:0,"
                             + "msg:String(e)});}})();";
@@ -1856,7 +1922,8 @@ import androidx.compose.ui.platform.ComposeView;
                             || this.webView == null) return;
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "var t=pageText();if(captcha(t))return JSON.stringify({captcha:1});"
-                            + "var ui=(t.indexOf('扫码登录')>=0||t.indexOf('手机号登录')>=0"
+                            + "var ui=(findPhoneInput()||hasCodeInput()"
+                            + "||t.indexOf('扫码登录')>=0||t.indexOf('手机号登录')>=0"
                             + "||t.indexOf('验证码登录')>=0||t.indexOf('扫一扫')>=0||t.indexOf('二维码已失效')>=0)?1:0;"
                             + "var net=loginNetDiag();"
                             + "var errs=['验证码错误','验证码不正确','验证码已过期','手机号格式','操作频繁',"
@@ -2071,7 +2138,20 @@ import androidx.compose.ui.platform.ComposeView;
                    误判已登录、或会话过期），入闸门盖原生登录页，
                    不把官方扫码网页露出来。 */
                 private void ensureLoginUi() {
+                    ensureLoginUi(false);
+                }
+
+                private void ensureLoginUi(boolean force) {
                     if (this.webView == null) return;
+                    /* 发码后保活：等填码/发码中官方框已开在
+                       第二步，onPageFinished 等被动 ensure
+                       不许 summon/导航打断；只有验证失败
+                       主动拉回 /login 时 force 重唤。 */
+                    if (!force && this.loginGateActive
+                            && (this.loginCodeAwaiting
+                            || this.loginState.getSending())) {
+                        return;
+                    }
                     if (!this.loginGateActive) {
                         this.webView.evaluateJavascript(
                                 "(function(){try{var t=document.body"
@@ -2127,7 +2207,8 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "var t=pageText();"
-                            + "if(t.indexOf('扫码登录')>=0"
+                            + "if(findPhoneInput()||hasCodeInput()"
+                            + "||t.indexOf('扫码登录')>=0"
                             + "||t.indexOf('手机号登录')>=0"
                             + "||t.indexOf('验证码登录')>=0||t.indexOf('扫一扫')>=0||t.indexOf('二维码已失效')>=0)"
                             + "return JSON.stringify({ui:1});"
