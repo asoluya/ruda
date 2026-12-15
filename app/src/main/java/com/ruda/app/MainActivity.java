@@ -3427,8 +3427,10 @@ import androidx.compose.ui.platform.ComposeView;
                             }
                             break;
                         case BLOB_FAILED /* 2 */:
-                            this.nativeState.setRoute("HOME");
-/* 885 */                   loadTabUrl(Tab.PUBLISH, PUBLISH_URL);
+                            if (!nativeRoute(Tab.PUBLISH, "PUBLISH")) {
+                                this.nativeState.setRoute("HOME");
+                                loadTabUrl(Tab.PUBLISH, PUBLISH_URL);
+                            }
                             break;
                         case 3:
                             if (!nativeRoute(Tab.MESSAGES, "MESSAGES")) {
