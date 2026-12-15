@@ -2159,10 +2159,11 @@ internal fun GlassCircleButton(
 // 搜索放大镜（无现成玻璃图标，手绘描边与玻璃图标同粗细）。
 @Composable
 internal fun SearchGlyph(size: Int = 19) {
+    val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
         drawCircle(
-            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
+            color = glyphColor,
             radius = this.size.minDimension * 0.30f,
             center = center.copy(
                 x = center.x - this.size.minDimension * 0.08f,
@@ -2171,7 +2172,7 @@ internal fun SearchGlyph(size: Int = 19) {
             style = Stroke(width = stroke, cap = StrokeCap.Round)
         )
         drawLine(
-            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
+            color = glyphColor,
             start = center.copy(
                 x = center.x + this.size.minDimension * 0.14f,
                 y = center.y + this.size.minDimension * 0.14f
@@ -2189,6 +2190,7 @@ internal fun SearchGlyph(size: Int = 19) {
 // 设置齿轮（手绘描边与玻璃图标同粗细）：外圈齿 + 中心圆孔。
 @Composable
 internal fun GearGlyph(size: Int = 20) {
+    val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.10f
         val outer = this.size.minDimension * 0.34f
@@ -2198,7 +2200,7 @@ internal fun GearGlyph(size: Int = 20) {
             val dx = kotlin.math.cos(angle).toFloat()
             val dy = kotlin.math.sin(angle).toFloat()
             drawLine(
-                color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
+                color = glyphColor,
                 start = center.copy(x = center.x + dx * outer, y = center.y + dy * outer),
                 end = center.copy(x = center.x + dx * tooth, y = center.y + dy * tooth),
                 strokeWidth = stroke,
@@ -2206,13 +2208,13 @@ internal fun GearGlyph(size: Int = 20) {
             )
         }
         drawCircle(
-            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
+            color = glyphColor,
             radius = outer,
             center = center,
             style = Stroke(width = stroke, cap = StrokeCap.Round)
         )
         drawCircle(
-            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
+            color = glyphColor,
             radius = this.size.minDimension * 0.13f,
             center = center,
             style = Stroke(width = stroke, cap = StrokeCap.Round)
@@ -2224,9 +2226,10 @@ internal fun GearGlyph(size: Int = 20) {
 // 设计稿手绘字形（深色描边，与玻璃图标同粗细）。
 @Composable
 internal fun MenuGlyph(size: Int = 22) {
+    val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
-        val c = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
+        val c = glyphColor
         listOf(0.38f, 0.62f).forEach { fy ->
             drawLine(
                 color = c,
@@ -2240,8 +2243,9 @@ internal fun MenuGlyph(size: Int = 22) {
 
 @Composable
 internal fun MoreGlyph(size: Int = 22) {
+    val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
-        val c = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
+        val c = glyphColor
         listOf(0.22f, 0.5f, 0.78f).forEach { fx ->
             drawCircle(
                 color = c,
@@ -2254,10 +2258,11 @@ internal fun MoreGlyph(size: Int = 22) {
 
 @Composable
 internal fun MoonGlyph(size: Int = 20) {
+    val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
         drawArc(
-            color = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28),
+            color = glyphColor,
             startAngle = 55f, sweepAngle = 250f, useCenter = false,
             topLeft = Offset(this.size.width * 0.16f, this.size.height * 0.14f),
             size = androidx.compose.ui.geometry.Size(
@@ -2270,9 +2275,10 @@ internal fun MoonGlyph(size: Int = 20) {
 
 @Composable
 internal fun ScanGlyph(size: Int = 20) {
+    val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
         val stroke = this.size.minDimension * 0.09f
-        val c = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
+        val c = glyphColor
         val w = this.size.width; val h = this.size.height
         // 四角框
         listOf(
