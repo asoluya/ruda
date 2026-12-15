@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+            <network-security-config>
+                <base-config cleartextTrafficPermitted="false"/>
+                <domain-config cleartextTrafficPermitted="true">
+                    <domain includeSubdomains="true">xiaohongshu.com
+                    </domain>
+                    <domain includeSubdomains="true">xhslink.com
+                    </domain>
+                    <!-- 2.0.19：笔记封面图在 CDN 上，部分地址仍是 http，放行才能兜底下载 -->
+                    <domain includeSubdomains="true">xhscdn.com
+                    </domain>
+                    <domain includeSubdomains="true">xhscdn.net
+                    </domain>
+                </domain-config>
+            </network-security-config>
