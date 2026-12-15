@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -90,6 +91,9 @@ fun createNativeLoginComposeView(
     val host = FrameLayout(activity)
     host.isClickable = true
     host.isFocusable = true
+    // 子层未消费的点按在宿主兜底吞掉，绝不穿透到垫底官方页
+    // （协议链接就在勾选框旁，穿透即进协议页）。
+    host.setOnTouchListener { _, _ -> true }
     val view = ComposeView(activity)
     view.layoutParams = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -244,9 +248,11 @@ private fun NativeLoginScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { agreed = !agreed }
-                        .padding(vertical = 4.dp)
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
                 ) {
                     Box(
                         modifier = Modifier
