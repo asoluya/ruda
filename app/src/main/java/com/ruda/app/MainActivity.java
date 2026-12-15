@@ -1214,7 +1214,78 @@ import androidx.compose.ui.platform.ComposeView;
                         + "if(inLink){c.checked=true;"
                         + "c.dispatchEvent(new Event('input',{bubbles:true}));"
                         + "c.dispatchEvent(new Event('change',{bubbles:true}));}"
-                        + "else c.click();}}"
+                        + "else c.click();}"
+                        /* 自定义勾选框：官方协议行无 input[type=checkbox]
+                           （ag=-1 实锤），是 div/span 图标框。找协议行内
+                           左侧小尺寸非链接元素，未勾（无 checked/active
+                           标记）才点，防把已勾的点掉。 */
+                        + "var box=agreeBoxEl();"
+                        + "if(box&&!agreeBoxChecked(box))pointerTap(box);}"
+                        + "function agreeRow(){var els=document.querySelectorAll("
+                        + "'div,span,p,label,li');var best=null,bestArea=1e18;"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];"
+                        + "if(!vis(e))continue;var t=norm(e.textContent||'');"
+                        + "if(t.length<6||t.length>90)continue;"
+                        + "if(!(/已阅读|同意/.test(t)&&/协议|隐私/.test(t)))continue;"
+                        + "var r=e.getBoundingClientRect();"
+                        + "if(r.width<80||r.height<12||r.height>80)continue;"
+                        + "var area=r.width*r.height;"
+                        + "if(area<bestArea){bestArea=area;best=e;}}return best;}"
+                        + "function agreeBoxEl(){var row=agreeRow();if(!row)return null;"
+                        + "var els=row.querySelectorAll('input[type=checkbox],"
+                        + "[role=checkbox],[class*=checkbox],[class*=check],"
+                        + "i,svg,div,span');var rr=row.getBoundingClientRect();"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];"
+                        + "if(isAgreeLink(e))continue;"
+                        + "var a=false;for(var q=e;q&&q!==row;q=q.parentElement)"
+                        + "{if(q.tagName==='A'){a=true;break;}}if(a)continue;"
+                        + "var r=e.getBoundingClientRect();"
+                        + "if(r.width<10||r.width>44||r.height<10||r.height>44)continue;"
+                        + "if(r.left>rr.left+60)continue;"
+                        + "if(norm(e.textContent||'').length>2)continue;"
+                        + "return e.tagName==='svg'&&e.parentElement"
+                        + "?e.parentElement:e;}return null;}"
+                        + "function agreeBoxChecked(e){"
+                        + "for(var q=e;q;q=q.parentElement){"
+                        + "if(q.getAttribute&&q.getAttribute('aria-checked')==='true')"
+                        + "return true;"
+                        + "if(/(^|\\s|-|_)(checked|active|selected|is-check)/"
+                        + ".test(String(q.className||'')))return true;"
+                        + "if(q===agreeRow())break;}return false;}"
+                        /* reds-alert 遮罩：未勾协议点登录，官方弹
+                           reds-alert（请先同意协议类），mask 盖住按钮
+                           中心，后续点击全打在 mask 上（ruda-14 诊断
+                           hit=DIV.reds-alert-mask 实锤）。先点弹窗内
+                           同意/确定钮关掉（同意类通常顺带勾选协议），
+                           无钮才点 mask 本身。返回弹窗文案供日志。 */
+                        + "function alertMask(){var ms=document.querySelectorAll("
+                        + "'.reds-alert-mask,[class*=reds-alert-mask]');"
+                        + "for(var i=0;i<ms.length;i++)if(vis(ms[i]))return ms[i];"
+                        + "return null;}"
+                        + "function dismissAlert(){var m=alertMask();if(!m)return '';"
+                        + "var txt='';var roots=document.querySelectorAll("
+                        + "'[class*=reds-alert]');"
+                        + "for(var i=0;i<roots.length;i++){"
+                        + "if(vis(roots[i]))txt+=norm(roots[i].textContent||'')+' ';}"
+                        + "var want=['同意','我同意','同意并继续','确定','知道了',"
+                        + "'我知道了','继续登录','确认'];"
+                        + "var els=document.querySelectorAll("
+                        + "'button,a,div,span,[role=button]');"
+                        + "var best=null,bestRank=1e9;"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];"
+                        + "if(!vis(e)||isAgreeLink(e))continue;"
+                        + "var t=norm(e.textContent||'');"
+                        + "var rank=want.indexOf(t);if(rank<0)continue;"
+                        + "var r=e.getBoundingClientRect();"
+                        + "if(r.width<40||r.height<20)continue;"
+                        + "var inAlert=false;"
+                        + "for(var q=e;q;q=q.parentElement){"
+                        + "if(/reds-alert/.test(String(q.className||'')))"
+                        + "{inAlert=true;break;}}"
+                        + "var score=rank+(inAlert?0:100);"
+                        + "if(score<bestRank){bestRank=score;best=e;}}"
+                        + "if(best)pointerTap(best);else m.click();"
+                        + "return (txt||'mask').slice(0,60);}"
                         + "function pageText(){return document.body?document.body.innerText:'';}"
                         /* 发码成功多信号：官方按钮变倒计时文案
                            （59秒后重新获取/重新获取(59)/59s）、重新获取
@@ -1331,7 +1402,10 @@ import androidx.compose.ui.platform.ComposeView;
                         + "if(bt.indexOf('协议')<0&&bt.indexOf('同意')<0"
                         + "&&bt.indexOf('隐私')<0)continue;"
                         + "found=true;if(cs[i].checked)return 1;}"
-                        + "return found?0:-1;}"
+                        + "if(found)return 0;"
+                        + "var box=agreeBoxEl();"
+                        + "if(box)return agreeBoxChecked(box)?1:0;"
+                        + "return -1;}"
                         /* 提交钮定位：只在验证码框祖先容器内找精确
                            「登录」，取面积最大者（提交钮本体）。
                            旧 findBtn 取最小面积，会点中顶栏「登录」
@@ -1838,6 +1912,10 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "installLoginNetHook();"
+                            + "var am=dismissAlert();"
+                            + "if(am)return JSON.stringify({ok:0,"
+                            + "retryClick:1,mask:am,cv:codeLen(),"
+                            + "ag:agreeChecked()});"
                             + "var inp=findPhoneInput();"
                             + "var cin=codeAnchor();"
                             + "if(!cin)return JSON.stringify("
@@ -1902,11 +1980,12 @@ import androidx.compose.ui.platform.ComposeView;
                             if (o != null
                                     && o.optInt("retryClick") == 1) {
                                 AppLog.i("Login",
-                                        "submit btn still disabled try="
+                                        "submit retry try="
                                         + disabledTry + " cv="
                                         + o.optInt("cv") + " ag="
-                                        + o.optInt("ag"));
-                                if (disabledTry < 2
+                                        + o.optInt("ag") + " mask="
+                                        + o.optString("mask", ""));
+                                if (disabledTry < 4
                                         && MainActivity.this.webView
                                                 != null) {
                                     MainActivity.this.webView
@@ -1948,7 +2027,7 @@ import androidx.compose.ui.platform.ComposeView;
                                生效跳页，不许判失败，交 probe/
                                闸门轮询验证。 */
                             if (o != null && o.optInt("gone") == 1
-                                    && mode > 0) {
+                                    && (mode > 0 || disabledTry > 0)) {
                                 AppLog.i("Login",
                                         "submit box gone after mode="
                                         + mode + ", await verify");
@@ -2098,7 +2177,9 @@ import androidx.compose.ui.platform.ComposeView;
                     }, 1500L);
                     this.webView.evaluateJavascript(
                             "(function(){try{" + LOGIN_JS_HELPERS
-                            + "return JSON.stringify({net:loginNetDiag()});}"
+                            + "var net=loginNetDiag();"
+                            + "var am=net?'':dismissAlert();"
+                            + "return JSON.stringify({net:net,mask:am});}"
                             + "catch(e){return JSON.stringify({net:''});}})();",
                             new ValueCallback<String>() {
                                 @Override
@@ -2111,6 +2192,31 @@ import androidx.compose.ui.platform.ComposeView;
                                             .parseJsJson(value);
                                     String net = o == null ? ""
                                             : o.optString("net", "");
+                                    String mask = o == null ? ""
+                                            : o.optString("mask", "");
+                                    if (!mask.isEmpty()
+                                            && net.isEmpty()) {
+                                        /* 点击触发了协议弹窗且已
+                                           点同意关掉：回 mode0
+                                           重新提交，不再往下换
+                                           打法打 mask。 */
+                                        AppLog.i("Login",
+                                                "click alert dismissed: "
+                                                + mask);
+                                        MainActivity.this.webView
+                                                .postDelayed(new Runnable() {
+                                                    @Override
+                                                    public void run() {
+                                                        MainActivity.this
+                                                                .nativeLoginSubmitClick(
+                                                                        phone,
+                                                                        code,
+                                                                        gen,
+                                                                        0, 1);
+                                                    }
+                                                }, 700L);
+                                        return;
+                                    }
                                     MainActivity.this.nextLoginClickMode(
                                             phone, code, gen, mode, net);
                                 }
