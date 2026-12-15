@@ -145,6 +145,9 @@ class NativeShellState {
     // 原生路由：HOME/MESSAGES/ME/SEARCH/PROFILE/SCAN（市集/发布已从
     // 底栏去除），Java 底栏点击只改这里，不再跳网页。
     var route by mutableStateOf("HOME")
+    // 重按底栏当前项（首页/消息/我）刷新当前页信号：底栏递增，
+    // 当前页监听到新代次即刷新（与下拉刷新同一 load 入口）。
+    var pageRefreshEpoch by mutableStateOf(0)
     // 诊断行开关：齿轮设置菜单（Java）与长按「发现」共用同一状态，
     // 菜单里切换后原生层立即生效，不用重进页面。
     var diagEnabled by mutableStateOf(false)
@@ -316,6 +319,18 @@ private fun NativeRoot(
             }
         }
     }
+    // 回首页续跑预加载：用户进详情/切页抢占桥时预加载整队中止，
+    // 回到首页无详情后延迟重触发（等中止收尾释放运行标记），
+    // 各步自查缓存新鲜度，已新鲜的跳过，不重复劫持。
+    LaunchedEffect(detailNote, state.route, state.nativeShown) {
+        if (state.nativeShown && state.route == "HOME" && detailNote == null) {
+            delay(3_000L)
+            api.preloadAll(activity) {
+                state.nativeShown && state.route == "HOME" &&
+                    detailNote == null
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         state.backHandler = {
@@ -427,15 +442,31 @@ private fun FeedScreen(
     // 重按当前 tab 刷新：信号带 tab 名发给对应页，其余页忽略。
     var refreshTab by remember { mutableStateOf("") }
     var refreshNonce by remember { mutableStateOf(0) }
+    // 重按底栏「首页」刷新当前 tab（关注/发现/附近哪页停哪页）；
+    // seen 记进页时的代次，切页回来不误刷。
+    var seenPageRefreshEpoch by remember { mutableStateOf(state.pageRefreshEpoch) }
+    LaunchedEffect(state.pageRefreshEpoch) {
+        if (state.pageRefreshEpoch != seenPageRefreshEpoch) {
+            seenPageRefreshEpoch = state.pageRefreshEpoch
+            refreshTab = tabs[pagerState.settledPage].first
+            refreshNonce++
+        }
+    }
     var diag by remember { mutableStateOf(bridge.lastDiag) }
     // 诊断行默认隐藏：齿轮设置菜单或长按发现标题切换并持久化。
     LaunchedEffect(Unit) {
         state.diagEnabled = AppSettings.isNativeDebugEnabled(activity)
     }
     val showDiag = state.diagEnabled
+    // 诊断监听带身份守卫：进详情时发现页卸载的 onDispose 若无条件
+    // 置 null，会把详情页刚注册的监听清掉，诊断行永远停在旧值
+    // （真机截图残留「点频道 notfound:评论和@」即此）。
+    val stageListener: (String) -> Unit = { diag = it }
     DisposableEffect(bridge) {
-        bridge.onStage = { diag = it }
-        onDispose { bridge.onStage = null }
+        bridge.onStage = stageListener
+        onDispose {
+            if (bridge.onStage === stageListener) bridge.onStage = null
+        }
     }
     // 滑到/点到附近落定后才要定位权限（点击路径也走落定，避免双弹）。
     LaunchedEffect(pagerState.settledPage) {
@@ -719,9 +750,15 @@ private fun FeedTabPage(
             if (loading) queuedRefresh = true else load(refresh = true)
         }
     }
-    // 重按当前 tab 的刷新信号。
+    // 重按当前 tab / 底栏首页的刷新信号：回顶并刷新。
+    val refreshScope = rememberCoroutineScope()
     LaunchedEffect(refreshNonce) {
-        if (refreshNonce > 0) load(refresh = true)
+        if (refreshNonce > 0) {
+            refreshScope.launch {
+                runCatching { gridState.animateScrollToItem(0) }
+            }
+            load(refresh = true)
+        }
     }
 
     // 手动下拉刷新：列表在顶部时下拉蓄力，松开过阈值才刷；不下拉永不自动刷。
@@ -1024,9 +1061,15 @@ private fun DetailScreen(
     var commentError by remember(seed.id) { mutableStateOf("") }
     var diag by remember(seed.id) { mutableStateOf(bridge.lastDiag) }
     val showDiag = state.diagEnabled
+    // 诊断监听带身份守卫：进详情时发现页卸载的 onDispose 若无条件
+    // 置 null，会把详情页刚注册的监听清掉，诊断行永远停在旧值
+    // （真机截图残留「点频道 notfound:评论和@」即此）。
+    val stageListener: (String) -> Unit = { diag = it }
     DisposableEffect(bridge) {
-        bridge.onStage = { diag = it }
-        onDispose { bridge.onStage = null }
+        bridge.onStage = stageListener
+        onDispose {
+            if (bridge.onStage === stageListener) bridge.onStage = null
+        }
     }
     var liked by remember(seed.id) { mutableStateOf(seed.liked) }
     var collected by remember(seed.id) { mutableStateOf(seed.collected) }
@@ -2239,9 +2282,18 @@ private fun NativeGlassBottomBar(
                             interactionSource = interactions[index],
                             indication = null
                         ) {
-                            // 发布走原生发布页，不再跳网页创作中心。
-                            if (key == "PUBLISH") state.route = "PUBLISH"
-                            else activity.handleTabClickByKey(key)
+                            when {
+                                // 发布走原生发布页，不再跳网页创作中心。
+                                key == "PUBLISH" -> state.route = "PUBLISH"
+                                // 已在当前页再点底栏该项（首页/消息/我）：
+                                // 不切页，刷新当前页面（同下拉刷新）。
+                                // 他人主页 route=PROFILE 时点「我」仍回自己主页。
+                                key == route -> {
+                                    Haptics.play(activity, Haptics.TAP)
+                                    state.pageRefreshEpoch++
+                                }
+                                else -> activity.handleTabClickByKey(key)
+                            }
                         }
                         .semantics { contentDescription = label },
                     horizontalAlignment = Alignment.CenterHorizontally,

@@ -1155,11 +1155,19 @@ class SignBridge(context: Context) {
         }
     }
 
+    // 最近一次导航时刻：同详情页去重只认新鲜导航。主页停留过久
+    // 再进同一笔记时桥页可能已冻结/会话过期，只滚动触发评论懒加载
+    // 永远不发 comment/page（真机「获取中」卡住），过期必须重载。
+    private var lastNavigateAt = 0L
+
     fun navigate(url: String, tag: String) {
         // tag 立即置位：详情与评论并行触发导航时只真正 load 一次。
-        if (pageTag == tag && tag.startsWith("detail:") && started) return
+        if (pageTag == tag && tag.startsWith("detail:") && started &&
+            System.currentTimeMillis() - lastNavigateAt < 45_000L
+        ) return
         started = true
         pageTag = tag
+        lastNavigateAt = System.currentTimeMillis()
         main.post {
             ssrUsed = false
             stage("导航 " + tag + " route=hijack")
@@ -1177,13 +1185,38 @@ class SignBridge(context: Context) {
     // 滚动不会重发首屏请求（通知/主页尤其如此），只清缓冲靠滚动触发
     // 会让 waiter 干等满超时，点重试也永远救不回来。
     fun freshNavigate(url: String, tag: String) {
+        // pageTag/lastNavigateAt 同步置位（与 navigate 一致）：紧随其后
+        // 的 trigger 判定才不会误判桥还在旧页、重复导航打断加载。
+        started = true
+        pageTag = tag
+        lastNavigateAt = System.currentTimeMillis()
         main.post {
-            started = true
             captures.forEach { it.consumed = true }
             ssrUsed = false
-            pageTag = tag
             stage("导航 " + tag + " route=hijack")
             webView.loadUrl(url)
+        }
+    }
+
+    // 用户操作抢占劫持桥：作废除白名单外的全部在途 waiter。
+    // 预加载 waiter（消息点「评论和@」/主页/热搜等）的 retrigger
+    // 会在用户已进详情后继续点频道/滚动/导航抢桥，详情页被反复
+    // 带走，comment/page 永远发不出（主页停留越久预加载队列走得
+    // 越深、越容易撞上，真机诊断残留「点频道 notfound:评论和@」
+    // 即此）。白名单保留详情正文/评论/写操作 waiter 不误杀。
+    fun cancelWaitersExcept(keep: List<String>) {
+        main.post {
+            val victims = actives.filter { waiter ->
+                !waiter.finished && keep.none { waiter.path.contains(it) }
+            }
+            if (victims.isEmpty()) return@post
+            stage("用户操作抢占劫持桥，作废在途等待 " +
+                victims.joinToString(",") { it.path })
+            victims.forEach { waiter ->
+                finishWaiter(waiter, Result.failure(NativeApiException(
+                    NativeErrorKind.API, "preempted", "已被用户操作抢占"
+                )))
+            }
         }
     }
 
@@ -1760,9 +1793,26 @@ class RudaNativeApi(private val bridge: SignBridge) {
     private var lastUserCallAt = 0L
     private var preloadCalling = false
     private var preloadStarted = false
+    // 用户操作代次：每次真用户调用递增。预加载/旧页面发起的异步
+    // 状态机（关注/同城探针、主页 tab 导航、市集找入口）捕获起始
+    // 代次，代次变了立即中止，不再导航抢桥——只取消 waiter 拦不住
+    // 这类 postDelayed 状态机，主页停留过久进笔记评论卡「获取中」
+    // 正是它们在详情页反复 freshNavigate 把桥带走。
+    private var userEpoch = 0
+    // 预加载队列中止标记：用户一操作整队停下（在途步的回调/看门狗
+    // 到达时收尾），回首页后由原生层重新触发 preloadAll 续跑，
+    // 各步自查缓存新鲜度，已新鲜的直接跳过。
+    private var preloadAborted = false
 
     private fun markUserCall() {
-        if (!preloadCalling) lastUserCallAt = System.currentTimeMillis()
+        if (preloadCalling) return
+        lastUserCallAt = System.currentTimeMillis()
+        userEpoch++
+        preloadAborted = true
+        bridge.cancelWaitersExcept(listOf(
+            "/feed", "comment/page", "comment/sub/page",
+            "comment/post", "publish"
+        ))
     }
 
     // 登录后重置：首屏/预加载标记清零（游客期跑过的预加载不算数），
@@ -1770,6 +1820,8 @@ class RudaNativeApi(private val bridge: SignBridge) {
     fun resetForLogin() {
         firstFeedServed = false
         preloadStarted = false
+        preloadAborted = false
+        userEpoch++
         bridge.resetForLogin()
     }
 
@@ -1786,6 +1838,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
     fun preloadAll(context: Context, isIdle: () -> Boolean) {
         if (preloadStarted) return
         preloadStarted = true
+        preloadAborted = false
         val app = context.applicationContext
         val handler = Handler(Looper.getMainLooper())
         fun feedStep(
@@ -1873,8 +1926,25 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 }
             }
         )
+        // 中止后空闲续跑：首页首载/刷新同样算用户抢占，若只等回
+        // 首页效应重触发，停在首页时预加载永远续不上。20 秒后仍
+        // 空闲（首页无详情）就重新排队，各步自查新鲜度跳过已新鲜。
+        fun scheduleResume() {
+            handler.postDelayed({
+                if (!preloadStarted && isIdle()) preloadAll(context, isIdle)
+            }, 20_000L)
+        }
         fun runStep(index: Int, waits: Int) {
+            if (preloadAborted) {
+                // 用户已抢占桥：整队停下并释放运行标记，空闲后
+                // 自动续跑（新鲜步跳过），回首页效应也会重触发。
+                preloadStarted = false
+                AppLog.i("NativeFeed", "预加载中止 用户抢占")
+                scheduleResume()
+                return
+            }
             if (index >= steps.size) {
+                preloadStarted = false
                 bridge.reportStage("预加载完成")
                 return
             }
@@ -1898,6 +1968,12 @@ class RudaNativeApi(private val bridge: SignBridge) {
             fun finish(ok: Boolean) {
                 if (finished) return
                 finished = true
+                if (preloadAborted) {
+                    preloadStarted = false
+                    AppLog.i("NativeFeed", "预加载中止 用户抢占 步=" + name)
+                    scheduleResume()
+                    return
+                }
                 bridge.reportStage(
                     "预加载 " + name + if (ok) " 完成" else " 未截获"
                 )
@@ -2097,6 +2173,15 @@ class RudaNativeApi(private val bridge: SignBridge) {
 
     fun comments(note: RudaNote, cursor: String, onDone: (Result<CommentPage>) -> Unit) {
         markUserCall()
+        commentsRound(note, cursor, 0, onDone)
+    }
+
+    private fun commentsRound(
+        note: RudaNote,
+        cursor: String,
+        round: Int,
+        onDone: (Result<CommentPage>) -> Unit
+    ) {
         bridge.awaitCapture(
             path = "/api/sns/web/v2/comment/page",
             match = { cap ->
@@ -2112,8 +2197,25 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 else scrollToComments()
             },
             pathMatch = { it.contains("comment/page") },
-            timeoutMs = 30_000L
-        ) { result -> onDone(result.map { parseCommentPage(it) }) }
+            timeoutMs = if (round == 0) 18_000L else 25_000L
+        ) { result ->
+            val err = result.exceptionOrNull() as? NativeApiException
+            if (result.isFailure && round == 0 &&
+                err?.kind == NativeErrorKind.TIMEOUT
+            ) {
+                // 超时自愈一轮（同 homefeed）：桥页停在旧会话/冻结页
+                // 时滚动怎么触发都不发 comment/page，整页以当前
+                // cookie 重载详情再等，不让用户对着「获取中」干等
+                // 满 30 秒再手动重试。重载会清旧缓冲，详情正文已
+                // 渲染不受影响。
+                bridge.reportStage("评论超时，重载详情再劫持一次")
+                bridge.freshNavigate(detailUrl(note), "detail:" + note.id)
+                Handler(Looper.getMainLooper()).postDelayed(
+                    { commentsRound(note, cursor, 1, onDone) }, 1_200L)
+            } else {
+                onDone(result.map { parseCommentPage(it) })
+            }
+        }
     }
 
     fun subComments(
@@ -2308,13 +2410,27 @@ class RudaNativeApi(private val bridge: SignBridge) {
         val handler = Handler(Looper.getMainLooper())
         val tabNames = tabLabel.split("|")
         var finished = false
+        // 起始用户代次：代次变了（用户进详情/切页抢占桥）本状态机
+        // 立即中止并回失败，不再 freshNavigate/点 tab 把桥从详情带走。
+        val epochAtStart = userEpoch
+        fun checkAborted(): Boolean {
+            if (finished) return true
+            if (userEpoch != epochAtStart) {
+                finished = true
+                onDone(Result.failure(NativeApiException(
+                    NativeErrorKind.API, "preempted", "已被用户操作抢占"
+                )))
+                return true
+            }
+            return false
+        }
         var probeSummary = "探针未回"
         var lastClick = "未点"
         var route = "未定"
         var candidateLog = ""
         var lastEchoed = false
         fun finish(result: Result<FeedPage>) {
-            if (finished) return
+            if (checkAborted()) return
             finished = true
             onDone(result)
         }
@@ -2363,7 +2479,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
         ) {
             val delays = listOf(0L, 800L, 1_600L, 2_600L)
             fun step(index: Int) {
-                if (finished) return
+                if (checkAborted()) return
                 if (index >= delays.size) {
                     // 定向 SSR/DOM 最后一搏（DOM 仅验证通过时）。
                     tabFeedFallback(label, keywords, domAllowed && lastEchoed) { notes ->
@@ -2374,14 +2490,14 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 }
                 if (index >= 1) scrollBottom()
                 handler.postDelayed({
-                    if (finished) return@postDelayed
+                    if (checkAborted()) return@postDelayed
                     val captured = captureNotes(categoryExact)
                     if (captured.isNotEmpty()) {
                         succeed(captured, "截获")
                         return@postDelayed
                     }
                     probeExplore { probe ->
-                        if (finished) return@probeExplore
+                        if (checkAborted()) return@probeExplore
                         if (probe != null) probeSummary = probe.summary()
                         val cur = probe?.current.orEmpty()
                         val echoed = when {
@@ -2399,7 +2515,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
                             return@probeExplore
                         }
                         bridge.readInitialItems("/explore") { obj ->
-                            if (finished) return@readInitialItems
+                            if (checkAborted()) return@readInitialItems
                             val ssrNotes = obj?.optJSONArray("items")?.let { arr ->
                                 val list = ArrayList<RudaNote>()
                                 for (i in 0 until arr.length()) {
@@ -2440,7 +2556,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
             )
         }
         fun tryCandidates(candidates: List<String>, index: Int) {
-            if (finished) return
+            if (checkAborted()) return
             if (index >= candidates.size) {
                 fail("网页版无此tab/频道，候选category均未回显")
                 return
@@ -2451,17 +2567,17 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 "https://www.xiaohongshu.com/explore?channel_id=" + enc(cand), tag
             )
             handler.postDelayed({
-                if (finished) return@postDelayed
+                if (checkAborted()) return@postDelayed
                 scrollBottom()
                 handler.postDelayed({
-                    if (finished) return@postDelayed
+                    if (checkAborted()) return@postDelayed
                     val captured = captureNotes(cand)
                     if (captured.isNotEmpty()) {
                         succeed(captured, "截获")
                         return@postDelayed
                     }
                     probeExplore { probe ->
-                        if (finished) return@probeExplore
+                        if (checkAborted()) return@probeExplore
                         if (probe != null) probeSummary = probe.summary()
                         val echoed = probe?.current == cand ||
                             bridge.recentHomefeedCategories().split(",").contains(cand)
@@ -2484,6 +2600,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
         fun tryTab() {
             route = "点tab"
             clickChannel(tabLabel, "/explore") { result ->
+                if (checkAborted()) return@clickChannel
                 lastClick = result
                 if (result.startsWith("clicked") || result.startsWith("already")) {
                     handler.postDelayed({
@@ -2499,9 +2616,9 @@ class RudaNativeApi(private val bridge: SignBridge) {
             }
         }
         fun probePhase(left: Int) {
-            if (finished) return
+            if (checkAborted()) return
             probeExplore { probe ->
-                if (finished) return@probeExplore
+                if (checkAborted()) return@probeExplore
                 if (probe != null) probeSummary = probe.summary()
                 val ready = probe != null && (probe.categories.isNotEmpty() ||
                     probe.tabs.isNotEmpty() || probe.feedCount > 0)
@@ -2850,6 +2967,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
     // 竞速，先到先渲染。
     fun marketGoods(refresh: Boolean, onDone: (Result<List<RudaProduct>>) -> Unit) {
         markUserCall()
+        val epochAtStart = userEpoch
         bridge.cancelCapture("/api/sns/web/v1/mall")
         var done = false
         fun finish(result: Result<List<RudaProduct>>) {
@@ -2940,7 +3058,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
         val handler = Handler(Looper.getMainLooper())
         var settled = false
         fun fallback() {
-            if (settled || done) return
+            if (settled || done || userEpoch != epochAtStart) return
             settled = true
             bridge.reportStage("市集入口未找到，退 mall 子域")
             bridge.freshNavigate("https://mall.xiaohongshu.com/", "mall")
@@ -2950,7 +3068,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
             handler.postDelayed({
                 if (settled || done) return@postDelayed
                 bridge.findMarketEntry { entry ->
-                    if (settled || done) return@findMarketEntry
+                    if (settled || done || userEpoch != epochAtStart) return@findMarketEntry
                     when {
                         entry.startsWith("http") -> {
                             settled = true
@@ -3433,6 +3551,8 @@ class RudaNativeApi(private val bridge: SignBridge) {
         var notesDone = false
         var notesError: Throwable? = null
         var finished = false
+        // 起始用户代次：用户抢占桥后 navProfile 不再导航带走详情页。
+        val epochAtStart = userEpoch
         var identityMismatch = false
         var mismatchRedId = ""
         fun noteMismatch(actualRedId: String) {
@@ -3591,6 +3711,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
         var tabNotfoundCount = 0
         var tabUrlTried = false
         fun navProfile(withTabParam: Boolean) {
+            if (finished || userEpoch != epochAtStart) return
             val now = System.currentTimeMillis()
             if (now - lastProfileNavAt < 4_000L) return
             lastProfileNavAt = now
@@ -5496,14 +5617,17 @@ class RudaNativeApi(private val bridge: SignBridge) {
 """
     }
 
-    private fun navigateDetail(note: RudaNote) {
+    private fun detailUrl(note: RudaNote): String =
         // 空 token 绝不拼进 URL：?xsec_token= 空值会被官方判为
         // 无效门票，详情页不发 feed/comment 请求永久卡加载中；
         // 无 token 时裸路径至少能让官方按登录态出 SSR/请求。
-        val url = "https://www.xiaohongshu.com/explore/" + note.id +
+        "https://www.xiaohongshu.com/explore/" + note.id +
             if (note.xsecToken.isBlank()) "" else
                 "?xsec_token=" + enc(note.xsecToken) +
                     "&xsec_source=" + enc(note.xsecSource.ifBlank { "pc_feed" })
+
+    private fun navigateDetail(note: RudaNote) {
+        val url = detailUrl(note)
         bridge.reportStage(
             "详情导航 id=" + note.id.take(8) + "… token=" +
                 if (note.xsecToken.isBlank()) "无" else "有" +

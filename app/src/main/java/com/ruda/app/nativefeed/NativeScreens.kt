@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -37,14 +39,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -159,6 +172,95 @@ private fun EmptyRetry(
             ActionPill("重试", colors.brand) { onRetry() }
         }
     }
+}
+
+// 下拉刷新（消息/主页，与发现流同手感）：列表在顶部时下拉蓄力，
+// 松开过阈值才刷；返回 modifier 挂到 LazyColumn 上，hint 叠在顶部。
+// 同时监听底栏重按当前项信号（pageRefreshEpoch），回顶并刷新。
+@Composable
+private fun rememberPullRefresh(
+    activity: MainActivity,
+    state: NativeShellState,
+    listState: LazyListState,
+    loading: Boolean,
+    onRefresh: () -> Unit
+): Pair<Modifier, @Composable () -> Unit> {
+    val colors = rudaPageColors(state.dark, state.brandColor)
+    val pullState = remember { mutableFloatStateOf(0f) }
+    val pullThresholdPx = with(LocalDensity.current) { 72.dp.toPx() }
+    val refreshNow by rememberUpdatedState(onRefresh)
+    val isLoadingNow by rememberUpdatedState(loading)
+    val scope = rememberCoroutineScope()
+    var seenEpoch by remember { mutableStateOf(state.pageRefreshEpoch) }
+    LaunchedEffect(state.pageRefreshEpoch) {
+        if (state.pageRefreshEpoch != seenEpoch) {
+            seenEpoch = state.pageRefreshEpoch
+            scope.launch { runCatching { listState.animateScrollToItem(0) } }
+            refreshNow()
+        }
+    }
+    val connection = remember(pullThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.Drag || isLoadingNow) return Offset.Zero
+                val atTop = listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+                return when {
+                    available.y > 0f && (atTop || pullState.floatValue > 0f) -> {
+                        pullState.floatValue += available.y * 0.5f
+                        Offset(0f, available.y)
+                    }
+                    available.y < 0f && pullState.floatValue > 0f -> {
+                        val consumed = minOf(pullState.floatValue * 2f, -available.y)
+                        pullState.floatValue -= consumed * 0.5f
+                        Offset(0f, -consumed)
+                    }
+                    else -> Offset.Zero
+                }
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.Drag && available.y > 0f && !isLoadingNow) {
+                    pullState.floatValue += available.y * 0.5f
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullState.floatValue >= pullThresholdPx && !isLoadingNow) {
+                    Haptics.play(activity, Haptics.TAP)
+                    refreshNow()
+                }
+                pullState.floatValue = 0f
+                return Velocity.Zero
+            }
+        }
+    }
+    val modifier = Modifier
+        .nestedScroll(connection)
+        .graphicsLayer {
+            translationY = pullState.floatValue.coerceAtMost(pullThresholdPx * 1.4f)
+        }
+    val hint: @Composable () -> Unit = {
+        if (pullState.floatValue > 8f && !loading) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    text = if (pullState.floatValue >= pullThresholdPx) "松开刷新" else "下拉刷新",
+                    color = colors.secondaryText,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(top = 40.dp)
+                )
+            }
+        }
+    }
+    return modifier to hint
 }
 
 @Composable
@@ -674,6 +776,12 @@ internal fun MessagesScreen(
         }
     }
 
+    // 下拉 / 重按底栏「消息」刷新当前 tab。
+    val msgListState = rememberLazyListState()
+    val (msgPullModifier, msgPullHint) = rememberPullRefresh(
+        activity, state, msgListState, loading
+    ) { load(kind) }
+
     LaunchedEffect(kind) {
         if (loadedKind != kind) {
             // 先换该 tab 缓存秒出；缓存新鲜就不重复劫持，过期后台刷。
@@ -747,11 +855,12 @@ internal fun MessagesScreen(
                 EmptyRetry(state, errorText, loading, diag) { load(kind) }
             } else {
                 LazyColumn(
+                    state = msgListState,
                     contentPadding = PaddingValues(
                         start = 14.dp, end = 14.dp, top = 64.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), bottom = 96.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().then(msgPullModifier)
                 ) {
                     items(msgItems, key = { it.id }) { item ->
                         Row(
@@ -849,6 +958,7 @@ internal fun MessagesScreen(
                 }
             }
         }
+        msgPullHint()
     }
 }
 
@@ -1026,6 +1136,12 @@ internal fun ProfileScreen(
         }
     }
 
+    // 下拉 / 重按底栏「我」刷新当前主页 tab。
+    val profileListState = rememberLazyListState()
+    val (profilePullModifier, profilePullHint) = rememberPullRefresh(
+        activity, state, profileListState, loading
+    ) { load(tab, refresh = true) }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier.align(Alignment.TopCenter).zIndex(1f).fillMaxWidth()
@@ -1050,13 +1166,14 @@ internal fun ProfileScreen(
                 EmptyRetry(state, errorText, loading, diag) { load(tab, refresh = true) }
             } else {
                 LazyColumn(
+                    state = profileListState,
                     contentPadding = PaddingValues(
                         start = 14.dp, end = 14.dp,
                         top = (if (userId.isBlank()) 12.dp else 76.dp) +
                             WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
                         bottom = 96.dp
                     ),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().then(profilePullModifier)
                 ) {
                     item {
                         val info = profile
@@ -1225,6 +1342,7 @@ internal fun ProfileScreen(
                 }
             }
         }
+        profilePullHint()
     }
 }
 
