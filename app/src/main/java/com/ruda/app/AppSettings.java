@@ -37,6 +37,8 @@
                 public static final String KEY_NATIVE_MODE = "native_mode_v1";
                 /* 原生层诊断行开关，默认关；长按发现标题切换 */
                 public static final String KEY_NATIVE_DEBUG = "native_debug_v1";
+                /* 日间/夜间手动开关，默认日间（浅色）；菜单切换并持久化 */
+                public static final String KEY_NIGHT_MODE = "night_mode_v1";
                 /* 2.1.7：长按设置球打开什么。默认笔记工具，也可改成多账号 */
                 public static final String KEY_BALL_LONG_PRESS = "settings_ball_long_press_v1";
                 public static final int BALL_LONG_ACCOUNTS = 0;
@@ -115,10 +117,13 @@
                             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
                 }
 
-                /* 2.1.8：深浅色没有手动选项，主界面跟网页主题走（网页 onThemeChanged 驱动）。
-                   这里保留系统深浅色作为「主界面还没起来」时的兜底值。 */
+                /* 日间/夜间手动开关说了算，不再跟网页/系统主题走。 */
                 public static boolean isNightMode(Context context) {
-                    return isSystemNight(context);
+                    return preferences(context).getBoolean(KEY_NIGHT_MODE, false);
+                }
+
+                public static void setNightMode(Context context, boolean z) {
+                    preferences(context).edit().putBoolean(KEY_NIGHT_MODE, z).apply();
                 }
 
                 public static int getBallLongPressAction(Context context) {

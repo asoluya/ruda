@@ -484,6 +484,7 @@ import androidx.compose.ui.platform.ComposeView;
                     this.shellState.setBrandColor(this.brandColor);
                     this.shellState.setSelectedKey(this.selectedTab.name());
                     this.nativeState.setDark(this.darkMode);
+                    this.loginState.setDark(this.darkMode);
                     this.nativeState.setBrandColor(this.brandColor);
                 }
 
@@ -3208,8 +3209,8 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                     boolean loginShown = this.loginView != null
                             && this.loginView.getVisibility() == View.VISIBLE;
-                    boolean lightIcons = loginShown
-                            || !(nativeLayerShown() || this.darkMode);
+                    boolean lightIcons = loginShown ? !this.darkMode
+                            : !(nativeLayerShown() || this.darkMode);
                     int flags = lightIcons ? (8192 | 16) : 0;
                     getWindow().getDecorView().setSystemUiVisibility(flags);
                     getWindow().setStatusBarColor(Color.TRANSPARENT);
@@ -3223,7 +3224,8 @@ import androidx.compose.ui.platform.ComposeView;
                     if (this.root != null) {
                         this.root.setPadding(0, 0, 0, this.navBarInsetPx);
                         this.root.setBackgroundColor(nativeLayerShown()
-                                ? Color.rgb(10, 10, 10)
+                                ? (this.darkMode ? Color.rgb(10, 10, 10)
+                                        : Color.rgb(242, 242, 244))
                                 : (this.darkMode ? Color.rgb(21, 23, 27) : Color.WHITE));
                     }
                     if (this.contentHost != null) {
@@ -3253,8 +3255,8 @@ import androidx.compose.ui.platform.ComposeView;
                         if (this.mediaViewerActive || this.fullPageImmersiveActive) {
                             i = -16777216;
                         } else if (nativeLayerShown()) {
-                            // 原生深色层延伸到状态栏下，底色同深色防露白边。
-                            i = Color.rgb(10, 10, 10);
+                            // 原生层延伸到状态栏下，底色同页面色防露边。
+                            i = z ? Color.rgb(10, 10, 10) : Color.rgb(242, 242, 244);
                         } else {
                             i = canvasColor;
                         }
@@ -3262,7 +3264,9 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                     if (this.root != null) {
                         this.root.setBackgroundColor(nativeLayerShown()
-                                ? Color.rgb(10, 10, 10) : canvasColor);
+                                ? (z ? Color.rgb(10, 10, 10)
+                                        : Color.rgb(242, 242, 244))
+                                : canvasColor);
                     }
                     if (this.webView != null) {
                         this.webView.setBackgroundColor(canvasColor);
@@ -3483,8 +3487,10 @@ import androidx.compose.ui.platform.ComposeView;
 /* 898 */       public void openSettings() {
                     // 设置页已移除：只保留极简菜单（下载管理 + 诊断开关），原生模式恒开无开关。
                     final boolean diagOn = AppSettings.isNativeDebugEnabled(this);
+                    final boolean nightOn = AppSettings.isNightMode(this);
                     String[] items = new String[]{
                             "下载管理",
+                            "夜间模式：" + (nightOn ? "开（点按切日间）" : "关（点按切夜间）"),
                             "诊断行：" + (diagOn ? "开（点按关闭）" : "关（点按开启）")
                     };
                     new AlertDialog.Builder(this)
@@ -3498,6 +3504,14 @@ import androidx.compose.ui.platform.ComposeView;
                                         intent.putExtra("extra_dark_mode", MainActivity.this.darkMode);
                                         MainActivity.this.startActivity(intent);
                                     } else if (which == 1) {
+                                        boolean next = !nightOn;
+                                        AppSettings.setNightMode(
+                                                MainActivity.this, next);
+                                        MainActivity.this.applyTheme(next);
+                                        Toast.makeText(MainActivity.this,
+                                                next ? "已切夜间模式" : "已切日间模式",
+                                                Toast.LENGTH_SHORT).show();
+                                    } else if (which == 2) {
                                         boolean next = !diagOn;
                                         AppSettings.setNativeDebugEnabled(
                                                 MainActivity.this, next);
@@ -6764,8 +6778,8 @@ import androidx.compose.ui.platform.ComposeView;
 
                     @Override // java.lang.Runnable
 /* 4428 */          public void run() {
-/* 2.1.8 */            AppLog.i("Theme", "web theme -> " + this.dark);
-/* 88 */                MainActivity.this.applyTheme(this.dark);
+                // 日夜由菜单手动开关说了算，网页主题变化不再覆盖。
+                AppLog.i("Theme", "web theme ignored -> " + this.dark);
                     }
                 }
 

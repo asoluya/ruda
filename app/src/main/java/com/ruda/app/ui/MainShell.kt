@@ -144,7 +144,7 @@ private fun rudaBottomBar(
     onTabClick: (String) -> Unit,
     onMeLongClick: () -> Unit
 ) {
-    val colors = rudaPageColors(false, state.brandColor)
+    val colors = rudaPageColors(state.dark, state.brandColor)
     val backdrop = rememberLayerBackdrop()
     val unselected = Color(168, 168, 168)
     val tabs = state.tabs
