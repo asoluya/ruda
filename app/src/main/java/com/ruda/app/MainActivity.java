@@ -134,7 +134,7 @@ import androidx.compose.ui.platform.ComposeView;
                    登录成功自动进发现流；网页登录仅作验证码/滑块兜底 */
                 private boolean loginGateActive;
                 private boolean loginGatePolling;
-                private ComposeView loginView;
+                private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
                 private boolean webLoginFallback;
@@ -457,11 +457,33 @@ import androidx.compose.ui.platform.ComposeView;
                         this.bottomBar.setVisibility(show || this.loginGateActive ? View.GONE : View.VISIBLE);
                     }
                     // 原生登录页：闸门期盖住官方登录页（网页兜底时让出）。
+                    boolean showLogin = this.loginGateActive && !this.webLoginFallback;
                     if (this.loginView != null) {
-                        boolean showLogin = this.loginGateActive && !this.webLoginFallback;
                         this.loginView.setVisibility(showLogin ? View.VISIBLE : View.GONE);
                         if (showLogin) {
                             this.loginView.bringToFront();
+                        }
+                    }
+                    // 闸门期垫底网页禁触：原生层未消费的点按不得穿透到
+                    // 官方登录页（JS 代填代点不受触摸监听影响）；
+                    // 网页兜底/退出闸门即恢复。
+                    if (this.webView != null) {
+                        if (showLogin) {
+                            this.webView.setOnTouchListener(
+                                    (v, event) -> true);
+                        } else {
+                            this.webView.setOnTouchListener(null);
+                        }
+                    }
+                    if (this.loginGateActive) {
+                        if (this.settingsBallButton != null) {
+                            this.settingsBallButton.setVisibility(View.GONE);
+                        }
+                        if (this.notificationBallButton != null) {
+                            this.notificationBallButton.setVisibility(View.GONE);
+                        }
+                        if (this.videoDownloadButton != null) {
+                            this.videoDownloadButton.setVisibility(View.GONE);
                         }
                     }
                     // 原生深色层显隐决定状态栏图标明暗与内容是否延伸到栏下。
@@ -1719,7 +1741,7 @@ import androidx.compose.ui.platform.ComposeView;
                     }
 /* 933 */           boolean z = this.settingsBallEnabled;
                     int i = BLOB_PREPARING;
-                    boolean z2 = z && hasAcceptedAgreement();
+                    boolean z2 = z && hasAcceptedAgreement() && !this.loginGateActive;
 /* 934 */           View imageView = this.settingsBallButton;
                     if (!z2) {
                         i = 8;
@@ -1739,7 +1761,8 @@ import androidx.compose.ui.platform.ComposeView;
                     String liveUrl = this.webView == null ? null : this.webView.getUrl();
                     int i = BLOB_PREPARING;
 /* 942 */           boolean z = (isMessagePageUrl(url) || isMessagePageUrl(liveUrl))
-                            && hasAcceptedAgreement() && !this.mediaViewerActive
+                            && hasAcceptedAgreement() && !this.loginGateActive
+                            && !this.mediaViewerActive
                             && !this.fullPageImmersiveActive
                             /* 2.0.17：通知球只看自己的开关，不跟随其它悬浮球 */
                             && this.notificationBallEnabled;
@@ -1752,6 +1775,13 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 private void updateBottomBarAutoHide(boolean shouldHide) {
+                    if (this.loginGateActive) {
+                        // 登录闸门期底栏恒隐藏，页面回调不得把它拉回来。
+                        if (this.bottomBar != null) {
+                            this.bottomBar.setVisibility(View.GONE);
+                        }
+                        return;
+                    }
                     if (this.bottomBar == null) {
                         return;
                     }
@@ -1819,6 +1849,9 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 private void showBottomBarAutomatically() {
+                    if (this.loginGateActive) {
+                        return;
+                    }
                     if (this.webView != null) {
                         this.webView.evaluateJavascript(
                                 "(function(){try{document.documentElement.classList.remove("
@@ -1897,7 +1930,7 @@ import androidx.compose.ui.platform.ComposeView;
 /* 990 */               frameLayout.setBackgroundColor(i);
                     }
 /* 995 */           if (this.bottomBar != null) {
-/* 996 */               this.bottomBar.setVisibility(z ? 8 : BLOB_PREPARING);
+/* 996 */               this.bottomBar.setVisibility(z || this.loginGateActive ? 8 : BLOB_PREPARING);
                     }
 /* 998 */           if (z) {
 /* 999 */               if (this.videoDownloadButton != null) {
@@ -1991,7 +2024,7 @@ import androidx.compose.ui.platform.ComposeView;
 /* 1123 */              frameLayout.setBackgroundColor(i);
                     }
 /* 1128 */          if (this.bottomBar != null) {
-/* 1129 */              this.bottomBar.setVisibility(z ? 8 : BLOB_PREPARING);
+/* 1129 */              this.bottomBar.setVisibility(z || this.loginGateActive ? 8 : BLOB_PREPARING);
                     }
 /* 1131 */          if (z) {
 /* 1132 */              if (this.videoDownloadButton != null) {
