@@ -182,6 +182,7 @@ import androidx.compose.ui.platform.ComposeView;
                    回写原生页，区分没真提交/被官方拒。 */
                 private long loginSubmitClickedAt;
                 private String loginNetDiag = "";
+                private String loginClickDiag = "";
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
@@ -1169,6 +1170,37 @@ import androidx.compose.ui.platform.ComposeView;
                         + "try{e.scrollIntoView({block:'center'});}catch(err){}"
                         + "if(e.click)e.click();else e.dispatchEvent("
                         + "new MouseEvent('click',{bubbles:true}));}"
+                        /* 点击诊断：中心点实际命中谁。findSubmitBtn
+                           取面积最大者常是包裹按钮的外层 div，
+                           对它 e.click() 事件只向上冒泡、内层
+                           React onClick 永不触发（ruda-13 诊断
+                           无登录请求记录实锤）。真实触摸/指针
+                           序列打中心点，命中内层按钮本体。 */
+                        + "function hitInfo(x,y){"
+                        + "var e=document.elementFromPoint(x,y);"
+                        + "if(!e)return 'none';return e.tagName+'.'"
+                        + "+String(e.className||'').slice(0,40)"
+                        + "+'['+norm(e.textContent||'').slice(0,12)+']';}"
+                        + "function pointerTap(e){"
+                        + "if(!e||isAgreeLink(e))return;"
+                        + "try{e.scrollIntoView({block:'center'});}"
+                        + "catch(err){}"
+                        + "var r=e.getBoundingClientRect();"
+                        + "var x=r.left+r.width/2,y=r.top+r.height/2;"
+                        + "var t=document.elementFromPoint(x,y)||e;"
+                        + "var o={bubbles:true,cancelable:true,"
+                        + "clientX:x,clientY:y,button:0,buttons:1,"
+                        + "pointerId:1,pointerType:'touch',"
+                        + "isPrimary:true};"
+                        + "try{t.dispatchEvent("
+                        + "new PointerEvent('pointerdown',o));}"
+                        + "catch(err){}"
+                        + "t.dispatchEvent(new MouseEvent('mousedown',o));"
+                        + "try{t.dispatchEvent("
+                        + "new PointerEvent('pointerup',o));}"
+                        + "catch(err){}"
+                        + "t.dispatchEvent(new MouseEvent('mouseup',o));"
+                        + "t.dispatchEvent(new MouseEvent('click',o));}"
                         /* 只勾协议行内的框：全页乱勾可能点中旁边的协议链接
                            把垫底页导航进协议页；框在 <a> 内时改设值+事件，
                            不 click，避免触发链接默认跳转。 */
@@ -1319,7 +1351,8 @@ import androidx.compose.ui.platform.ComposeView;
                         + "if(t!=='登录'&&t!=='立即登录')continue;"
                         + "var r=e.getBoundingClientRect();"
                         + "if(r.width<60||r.height<24)continue;"
-                        + "var area=r.width*r.height;"
+                        + "var area=r.width*r.height"
+                        + "*(e.tagName==='BUTTON'?4:1);"
                         + "if(area>bestArea){bestArea=area;best=e;}}"
                         + "if(best)return best;}"
                         + "return null;}";
@@ -1553,6 +1586,7 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginSubmitPending = true;
                     this.loginSubmitClickedAt = 0L;
                     this.loginNetDiag = "";
+                    this.loginClickDiag = "";
                     this.loginState.setSubmitting(true);
                     this.loginState.setError("");
                     this.loginState.setStatus("登录中…");
@@ -1721,7 +1755,7 @@ import androidx.compose.ui.platform.ComposeView;
                                                             .nativeLoginSubmitClick(
                                                                     phone,
                                                                     code,
-                                                                    gen, 0);
+                                                                    gen, 0, 0);
                                                 }
                                             }, 700L);
                                 }
@@ -1780,15 +1814,24 @@ import androidx.compose.ui.platform.ComposeView;
                     return "\n诊断："
                             + (this.loginNetDiag.isEmpty()
                                     ? "无登录请求记录（代点未真提交）"
-                                    : this.loginNetDiag);
+                                    : this.loginNetDiag)
+                            + (this.loginClickDiag.isEmpty() ? ""
+                                    : "\n点击：" + this.loginClickDiag);
                 }
 
-                /* 提交第二阶段：等 React 状态刷新后定位提交钮，
-                   禁用则清码重填+重勾再等，启用才 clickEl。
-                   旧版不查禁用同 tick 点，请求没发还报 ok。 */
+                /* 提交第二阶段（换打法，ruda-13 诊断实锤）：
+                   旧版 clickEl 只 e.click()，findSubmitBtn 取
+                   面积最大者常是包裹按钮的外层 div，事件只
+                   向上冒泡、内层 React onClick 永不触发，
+                   登录请求根本没发。改三级点击，每级点后
+                   2 秒查 net 诊断，无请求记录自动换下一级：
+                   0=真实坐标触摸注入（dispatchTouchEvent 打
+                   按钮中心，命中最上层内层按钮）；
+                   1=PointerEvent+Mouse 全序列打中心命中元素；
+                   2=中心命中元素 click（+钮本体兜底）。 */
                 private void nativeLoginSubmitClick(final String phone,
                         final String code, final int gen,
-                        final int clickTry) {
+                        final int mode, final int disabledTry) {
                     if (gen != this.loginSubmitGen || this.webView == null
                             || !this.loginGateActive) {
                         return;
@@ -1798,7 +1841,7 @@ import androidx.compose.ui.platform.ComposeView;
                             + "var inp=findPhoneInput();"
                             + "var cin=codeAnchor();"
                             + "if(!cin)return JSON.stringify("
-                            + "{ok:0,msg:'登录框已消失'});"
+                            + "{ok:0,gone:1,msg:'登录框已消失'});"
                             + "if(inp&&(inp.value||'')!=="
                             + JSONObject.quote(phone)
                             + ")setVal(inp," + JSONObject.quote(phone) + ");"
@@ -1812,19 +1855,41 @@ import androidx.compose.ui.platform.ComposeView;
                             + "&&codeLen()>=" + code.length() + ")"
                             + "return JSON.stringify({ok:1,clicked:1,"
                             + "auto:1,cv:codeLen(),ag:agreeChecked(),bd:0});"
-                            + "if(!btn)return JSON.stringify({ok:0,"
+                            + "if(!btn)return JSON.stringify({ok:0,gone:1,"
                             + "msg:'未找到登录按钮',cv:codeLen(),"
                             + "ag:agreeChecked()});"
-                            + "if(btnDisabled(btn)){"
+                            + "var inner=btn.querySelector"
+                            + "?btn.querySelector('button'):null;"
+                            + "if(btnDisabled(btn)"
+                            + "||(inner&&btnDisabled(inner))){"
                             + "clearCode();fillCode("
                             + JSONObject.quote(code) + ");agree();"
                             + "return JSON.stringify({ok:0,retryClick:1,"
                             + "bd:1,cv:codeLen(),"
                             + "ag:agreeChecked()});}"
-                            + "clickEl(btn);"
-                            + "return JSON.stringify({ok:1,clicked:1,"
-                            + "cv:codeLen(),"
-                            + "ag:agreeChecked(),bd:0});"
+                            + "try{btn.scrollIntoView({block:'center'});}"
+                            + "catch(err){}"
+                            + "var r=btn.getBoundingClientRect();"
+                            + "var cx=r.left+r.width/2,"
+                            + "cy=r.top+r.height/2;"
+                            + "var info={cv:codeLen(),ag:agreeChecked(),"
+                            + "bd:0,cx:cx,cy:cy,iw:window.innerWidth,"
+                            + "ih:window.innerHeight,"
+                            + "btn:btn.tagName+'.'"
+                            + "+String(btn.className||'').slice(0,40),"
+                            + "hit:hitInfo(cx,cy),"
+                            + "pe:getComputedStyle(btn).pointerEvents};"
+                            + "if(" + mode + "===1){pointerTap(btn);"
+                            + "info.ok=1;info.clicked=1;"
+                            + "return JSON.stringify(info);}"
+                            + "if(" + mode + "===2){"
+                            + "var t=document.elementFromPoint(cx,cy);"
+                            + "if(t&&!isAgreeLink(t))t.click();"
+                            + "if(!t||!btn.contains(t))btn.click();"
+                            + "info.ok=1;info.clicked=1;"
+                            + "return JSON.stringify(info);}"
+                            + "info.ok=1;info.ready=1;"
+                            + "return JSON.stringify(info);"
                             + "}catch(e){return JSON.stringify({ok:0,"
                             + "msg:String(e)});}})();";
                     this.webView.evaluateJavascript(js,
@@ -1838,10 +1903,10 @@ import androidx.compose.ui.platform.ComposeView;
                                     && o.optInt("retryClick") == 1) {
                                 AppLog.i("Login",
                                         "submit btn still disabled try="
-                                        + clickTry + " cv="
+                                        + disabledTry + " cv="
                                         + o.optInt("cv") + " ag="
                                         + o.optInt("ag"));
-                                if (clickTry < 2
+                                if (disabledTry < 2
                                         && MainActivity.this.webView
                                                 != null) {
                                     MainActivity.this.webView
@@ -1852,8 +1917,8 @@ import androidx.compose.ui.platform.ComposeView;
                                                             .nativeLoginSubmitClick(
                                                                     phone,
                                                                     code,
-                                                                    gen,
-                                                                    clickTry
+                                                                    gen, mode,
+                                                                    disabledTry
                                                                             + 1);
                                                 }
                                             }, 700L);
@@ -1879,7 +1944,19 @@ import androidx.compose.ui.platform.ComposeView;
                                 }
                                 return;
                             }
-                            if (o == null || o.optInt("clicked") != 1) {
+                            /* 已点过一轮后框消失=大概率登录已
+                               生效跳页，不许判失败，交 probe/
+                               闸门轮询验证。 */
+                            if (o != null && o.optInt("gone") == 1
+                                    && mode > 0) {
+                                AppLog.i("Login",
+                                        "submit box gone after mode="
+                                        + mode + ", await verify");
+                                MainActivity.this.probeLoginError();
+                                return;
+                            }
+                            if (o == null || (o.optInt("clicked") != 1
+                                    && o.optInt("ready") != 1)) {
                                 MainActivity.this.loginSubmitGen++;
                                 MainActivity.this.loginSubmitPending
                                         = false;
@@ -1897,34 +1974,172 @@ import androidx.compose.ui.platform.ComposeView;
                                                         .loginDiagSuffix());
                                 return;
                             }
+                            MainActivity.this.loginClickDiag =
+                                    "mode=" + mode + " btn="
+                                    + o.optString("btn") + " hit="
+                                    + o.optString("hit") + " pe="
+                                    + o.optString("pe") + " cv="
+                                    + o.optInt("cv") + " ag="
+                                    + o.optInt("ag") + " bd="
+                                    + o.optInt("bd");
+                            if (o.optInt("ready") == 1) {
+                                /* 真实触摸注入：CSS 坐标按
+                                   innerWidth→WebView 宽换算。 */
+                                double iw = o.optDouble("iw", 0);
+                                double cx = o.optDouble("cx", 0);
+                                double cy = o.optDouble("cy", 0);
+                                if (iw > 0 && MainActivity.this
+                                        .webView != null) {
+                                    float fx = (float) (cx
+                                            * MainActivity.this.webView
+                                                    .getWidth() / iw);
+                                    float fy = (float) (cy
+                                            * MainActivity.this.webView
+                                                    .getWidth() / iw);
+                                    MainActivity.this
+                                            .injectWebViewTap(fx, fy);
+                                }
+                            }
                             MainActivity.this.loginSubmitClickedAt =
                                     System.currentTimeMillis();
-                            AppLog.i("Login", "submit clicked cv="
-                                    + o.optInt("cv") + " ag="
-                                    + o.optInt("ag"));
+                            AppLog.i("Login", "submit clicked "
+                                    + MainActivity.this.loginClickDiag);
                             MainActivity.this.loginState
                                     .setStatus("登录中…");
                             if (MainActivity.this.webView != null) {
-                                /* probe 窗口放宽到 26 秒：旧版
-                                   只探 1.6/4/8 秒，官方响应或
-                                   登录框消失晚于 8 秒就无人读
-                                   net 诊断、无人触发候选验证，
-                                   只剩看门狗报超时。 */
-                                for (long d : new long[]{1600L, 4000L,
-                                        8000L, 12000L, 18000L,
-                                        26000L}) {
-                                    MainActivity.this.webView
-                                            .postDelayed(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    MainActivity.this
-                                                            .probeLoginError();
-                                                }
-                                            }, d);
+                                if (mode == 0) {
+                                    /* probe 窗口放宽到 26 秒 */
+                                    for (long d : new long[]{1600L,
+                                            4000L, 8000L, 12000L,
+                                            18000L, 26000L}) {
+                                        MainActivity.this.webView
+                                                .postDelayed(
+                                                        new Runnable() {
+                                                            @Override
+                                                            public void
+                                                                    run() {
+                                                                MainActivity
+                                                                        .this
+                                                                        .probeLoginError();
+                                                            }
+                                                        }, d);
+                                    }
                                 }
+                                /* 点后 2 秒无请求记录自动换打法 */
+                                MainActivity.this.webView.postDelayed(
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                MainActivity.this
+                                                        .checkLoginClickEffect(
+                                                                phone, code,
+                                                                gen, mode);
+                                            }
+                                        }, 2000L);
                             }
                         }
                     });
+                }
+
+                /* 真实坐标触摸注入垫底 WebView：闸门期触摸
+                   监听全吞（防穿透），注入前摘掉、注入后
+                   updateNativeVisibility 恢复。DOWN/UP 同
+                   坐标间隔 80ms，WebView 合成 pointer/touch/
+                   click 全序列，命中中心最上层元素。 */
+                private void injectWebViewTap(float x, float y) {
+                    if (this.webView == null) return;
+                    long down = SystemClock.uptimeMillis();
+                    MotionEvent d = MotionEvent.obtain(down, down,
+                            MotionEvent.ACTION_DOWN, x, y, 0);
+                    MotionEvent u = MotionEvent.obtain(down, down + 80L,
+                            MotionEvent.ACTION_UP, x, y, 0);
+                    this.webView.setOnTouchListener(null);
+                    try {
+                        this.webView.dispatchTouchEvent(d);
+                        this.webView.dispatchTouchEvent(u);
+                    } finally {
+                        d.recycle();
+                        u.recycle();
+                        updateNativeVisibility();
+                    }
+                    AppLog.i("Login", "inject tap x=" + x + " y=" + y
+                            + " webW=" + this.webView.getWidth()
+                            + " webH=" + this.webView.getHeight());
+                }
+
+                /* 点后 2 秒验效：net 有记录=请求已发，交
+                   probe/验证；指纹换发/验证中=已生效不重试；
+                   无记录换下一级点击，三级全空明确报错带
+                   点击诊断（btn/hit/cv/ag/bd）。 */
+                private void checkLoginClickEffect(final String phone,
+                        final String code, final int gen,
+                        final int mode) {
+                    if (gen != this.loginSubmitGen || this.webView == null
+                            || !this.loginGateActive
+                            || !this.loginSubmitPending
+                            || this.loginVerifyPending) return;
+                    if (!loginCookieFingerprint()
+                            .equals(this.loginSubmitBaselineFp)) {
+                        AppLog.i("Login",
+                                "click effect fp changed mode=" + mode);
+                        probeLoginError();
+                        return;
+                    }
+                    final boolean[] answered = {false};
+                    this.webView.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (answered[0]
+                                    || gen != MainActivity.this
+                                            .loginSubmitGen) return;
+                            answered[0] = true;
+                            MainActivity.this.nextLoginClickMode(
+                                    phone, code, gen, mode, "");
+                        }
+                    }, 1500L);
+                    this.webView.evaluateJavascript(
+                            "(function(){try{" + LOGIN_JS_HELPERS
+                            + "return JSON.stringify({net:loginNetDiag()});}"
+                            + "catch(e){return JSON.stringify({net:''});}})();",
+                            new ValueCallback<String>() {
+                                @Override
+                                public void onReceiveValue(String value) {
+                                    if (answered[0]
+                                            || gen != MainActivity.this
+                                                    .loginSubmitGen) return;
+                                    answered[0] = true;
+                                    JSONObject o = MainActivity.this
+                                            .parseJsJson(value);
+                                    String net = o == null ? ""
+                                            : o.optString("net", "");
+                                    MainActivity.this.nextLoginClickMode(
+                                            phone, code, gen, mode, net);
+                                }
+                            });
+                }
+
+                private void nextLoginClickMode(String phone,
+                        String code, int gen, int mode, String net) {
+                    if (gen != this.loginSubmitGen
+                            || !this.loginGateActive
+                            || !this.loginSubmitPending
+                            || this.loginVerifyPending) return;
+                    if (net != null && !net.isEmpty()) {
+                        this.loginNetDiag = net;
+                        AppLog.i("Login", "click effect net mode="
+                                + mode + " net=" + net);
+                        return;
+                    }
+                    if (mode < 2) {
+                        AppLog.i("Login", "click no request mode="
+                                + mode + " -> mode=" + (mode + 1)
+                                + " " + this.loginClickDiag);
+                        nativeLoginSubmitClick(phone, code, gen,
+                                mode + 1, 0);
+                    } else {
+                        failLoginSubmit(gen,
+                                "登录点击无响应（三种点击均未发出请求），"
+                                        + "请点下方网页登录");
+                    }
                 }
 
                 /* 提交失败统一出口：先现读一遍页面 net 诊断
