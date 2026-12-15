@@ -943,7 +943,7 @@ import androidx.compose.ui.platform.ComposeView;
                         return;
                     }
                     if (diag.startsWith("timeout")
-                            && this.loginVerifyRetries < 1
+                            && this.loginVerifyRetries < 2
                             && this.activityResumed) {
                         this.loginVerifyRetries++;
                         AppLog.i("Login", "verify timeout, retry: "
@@ -963,7 +963,7 @@ import androidx.compose.ui.platform.ComposeView;
                        cookie 还没传播到桥页，再验一次，不直接报错
                        把已登录会话打回登录页。 */
                     if (diag.startsWith("guest=true")
-                            && this.loginVerifyRetries < 1
+                            && this.loginVerifyRetries < 3
                             && this.activityResumed
                             && (this.loginNetDiag.contains("success=true")
                             || this.loginNetDiag.contains("code=0"))) {
@@ -978,7 +978,7 @@ import androidx.compose.ui.platform.ComposeView;
                                     MainActivity.this
                                             .requestLoginVerify();
                                 }
-                            }, 2000L);
+                            }, 3000L);
                         }
                         return;
                     }
@@ -1262,18 +1262,19 @@ import androidx.compose.ui.platform.ComposeView;
                         + "function rec(u,st,txt){try{var p='';"
                         + "try{p=new URL(u,location.href).pathname;}"
                         + "catch(e){p=String(u||'').split('?')[0];}"
-                        + "if(!/login|sms|captcha|verification/i.test(p))return;"
+                        + "if(!/login|sms|captcha|verification|passport|user\/me/i.test(p))return;"
                         + "var extra='';try{var j=JSON.parse(txt||'');"
                         + "if(j&&typeof j==='object'){extra=' code='"
                         + "+(j.code!==undefined?j.code:'?')+' success='"
                         + "+(j.success!==undefined?j.success:'?')"
                         + "+(j.msg?' msg='+String(j.msg).slice(0,40):'');}}catch(e){}"
                         + "window.__rudaLoginNet.push(p+' HTTP '+st+extra);"
-                        + "if(window.__rudaLoginNet.length>8)"
+                        + "if(window.__rudaLoginNet.length>12)"
                         + "window.__rudaLoginNet.shift();}catch(e){}}"
                         + "var of=window.fetch;"
                         + "if(of){window.fetch=function(){var a=arguments;"
                         + "var u=(a[0]&&a[0].url)||a[0]||'';"
+                        + "rec(u,'pending','');"
                         + "return of.apply(this,a).then(function(r){"
                         + "try{r.clone().text().then(function(t){"
                         + "rec(u,r.status,t);});}catch(e){rec(u,r.status,'');}"
@@ -1283,6 +1284,7 @@ import androidx.compose.ui.platform.ComposeView;
                         + "XMLHttpRequest.prototype.open=function(m,u){"
                         + "this.__rudaUrl=u;return xo.apply(this,arguments);};"
                         + "XMLHttpRequest.prototype.send=function(){var x=this;"
+                        + "rec(x.__rudaUrl||'','pending','');"
                         + "x.addEventListener('loadend',function(){try{"
                         + "rec(x.__rudaUrl||'',x.status,x.responseText||'');"
                         + "}catch(e){}});return xs.apply(this,arguments);};}"
@@ -1555,6 +1557,12 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginState.setError("");
                     this.loginState.setStatus("登录中…");
                     final int gen = ++this.loginSubmitGen;
+                    /* 总看门狗 45 秒：旧 25 秒比验证链还短——
+                       代点后 probe 候选（约 9 秒）+ user/me
+                       验证 15 秒超时 + 重试 2 秒 + 再验 15 秒
+                       本就超 25 秒，看门狗在验证中途触发，
+                       报错「登录超时」且不带诊断（ruda-12
+                       真机）。验证进行中顺延，不抢先判死。 */
                     this.webView.postDelayed(new Runnable() {
                         @Override public void run() {
                             if (gen != MainActivity.this.loginSubmitGen
@@ -1562,16 +1570,17 @@ import androidx.compose.ui.platform.ComposeView;
                                             .getSubmitting()
                                     || !MainActivity.this
                                             .loginGateActive) return;
-                            MainActivity.this.loginSubmitGen++;
-                            MainActivity.this.loginSubmitPending = false;
-                            MainActivity.this.loginCodeAwaiting = true;
-                            MainActivity.this.loginState
-                                    .setSubmitting(false);
-                            MainActivity.this.loginState.setStatus("");
-                            MainActivity.this.loginState.setError(
+                            if (MainActivity.this.loginVerifyPending
+                                    && MainActivity.this.webView
+                                            != null) {
+                                MainActivity.this.webView
+                                        .postDelayed(this, 10000L);
+                                return;
+                            }
+                            MainActivity.this.failLoginSubmit(gen,
                                     "登录超时，请重试或点下方网页登录");
                         }
-                    }, 25000L);
+                    }, 45000L);
                     nativeLoginSubmitAttempt(phone, code, 0, gen);
                 }
 
@@ -1596,16 +1605,7 @@ import androidx.compose.ui.platform.ComposeView;
                                         .nativeLoginSubmitAttempt(phone,
                                                 code, attempt + 1, gen);
                             } else {
-                                MainActivity.this.loginSubmitGen++;
-                                MainActivity.this.loginSubmitPending
-                                        = false;
-                                MainActivity.this.loginCodeAwaiting
-                                        = true;
-                                MainActivity.this.loginState
-                                        .setSubmitting(false);
-                                MainActivity.this.loginState
-                                        .setStatus("");
-                                MainActivity.this.loginState.setError(
+                                MainActivity.this.failLoginSubmit(gen,
                                         "登录超时，请重试或点下方网页登录");
                             }
                         }
@@ -1701,7 +1701,9 @@ import androidx.compose.ui.platform.ComposeView;
                                 MainActivity.this.loginCodeAwaiting
                                         = true;
                                 MainActivity.this.loginState.setError(
-                                        "登录框未打开，请点下方网页登录");
+                                        "登录框未打开，请点下方网页登录"
+                                                + MainActivity.this
+                                                        .loginDiagSuffix());
                                 return;
                             }
                             if (o != null && o.optInt("filled") == 1) {
@@ -1766,7 +1768,7 @@ import androidx.compose.ui.platform.ComposeView;
                                                                 + MainActivity.this
                                                                         .loginDiagSuffix());
                                             }
-                                        }, 12000L);
+                                        }, 30000L);
                             }
                         }
                     });
@@ -1871,7 +1873,9 @@ import androidx.compose.ui.platform.ComposeView;
                                                     + o.optInt("cv")
                                                     + " ag="
                                                     + o.optInt("ag")
-                                                    + "），请点下方网页登录");
+                                                    + "），请点下方网页登录"
+                                                    + MainActivity.this
+                                                            .loginDiagSuffix());
                                 }
                                 return;
                             }
@@ -1901,8 +1905,14 @@ import androidx.compose.ui.platform.ComposeView;
                             MainActivity.this.loginState
                                     .setStatus("登录中…");
                             if (MainActivity.this.webView != null) {
+                                /* probe 窗口放宽到 26 秒：旧版
+                                   只探 1.6/4/8 秒，官方响应或
+                                   登录框消失晚于 8 秒就无人读
+                                   net 诊断、无人触发候选验证，
+                                   只剩看门狗报超时。 */
                                 for (long d : new long[]{1600L, 4000L,
-                                        8000L}) {
+                                        8000L, 12000L, 18000L,
+                                        26000L}) {
                                     MainActivity.this.webView
                                             .postDelayed(new Runnable() {
                                                 @Override
@@ -1917,6 +1927,73 @@ import androidx.compose.ui.platform.ComposeView;
                     });
                 }
 
+                /* 提交失败统一出口：先现读一遍页面 net 诊断
+                   （probe 末次读取后官方响应才回来时，字段里
+                   是旧值/空值），再报错必带诊断后缀——无记录
+                   明示代点未真提交，有 pending 明示发了没回。 */
+                private void failLoginSubmit(final int gen,
+                        final String msg) {
+                    if (gen != this.loginSubmitGen) return;
+                    this.loginSubmitGen++;
+                    this.loginSubmitPending = false;
+                    this.loginCodeAwaiting = true;
+                    this.loginState.setSubmitting(false);
+                    this.loginState.setStatus("");
+                    AppLog.i("Login", "submit failed: " + msg
+                            + " clickedAt=" + this.loginSubmitClickedAt
+                            + " verifyPending=" + this.loginVerifyPending
+                            + " net=" + this.loginNetDiag);
+                    if (this.webView == null || !this.loginGateActive) {
+                        this.loginState.setError(msg + loginDiagSuffix());
+                        return;
+                    }
+                    final boolean[] answered = {false};
+                    this.webView.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (answered[0]
+                                    || MainActivity.this.loginSubmitGen
+                                            != gen + 1) return;
+                            answered[0] = true;
+                            MainActivity.this.loginState.setError(msg
+                                    + MainActivity.this
+                                            .loginDiagSuffix());
+                        }
+                    }, 1500L);
+                    this.webView.evaluateJavascript(
+                            "(function(){try{" + LOGIN_JS_HELPERS
+                            + "return JSON.stringify({net:loginNetDiag(),"
+                            + "url:location.pathname});}"
+                            + "catch(e){return JSON.stringify({net:''});}})();",
+                            new ValueCallback<String>() {
+                                @Override
+                                public void onReceiveValue(String value) {
+                                    if (answered[0]
+                                            || MainActivity.this
+                                                    .loginSubmitGen
+                                                    != gen + 1) return;
+                                    answered[0] = true;
+                                    JSONObject o = MainActivity.this
+                                            .parseJsJson(value);
+                                    String net = o == null ? ""
+                                            : o.optString("net", "");
+                                    if (!net.isEmpty()) {
+                                        MainActivity.this.loginNetDiag
+                                                = net;
+                                    }
+                                    AppLog.i("Login",
+                                            "submit fail diag url="
+                                            + (o == null ? ""
+                                                    : o.optString("url"))
+                                            + " net="
+                                            + MainActivity.this
+                                                    .loginNetDiag);
+                                    MainActivity.this.loginState
+                                            .setError(msg + MainActivity.this
+                                                    .loginDiagSuffix());
+                                }
+                            });
+                }
+
                 private void probeLoginError() {
                     if (!this.loginGateActive || this.webLoginFallback
                             || this.webView == null) return;
@@ -1926,13 +2003,19 @@ import androidx.compose.ui.platform.ComposeView;
                             + "||t.indexOf('扫码登录')>=0||t.indexOf('手机号登录')>=0"
                             + "||t.indexOf('验证码登录')>=0||t.indexOf('扫一扫')>=0||t.indexOf('二维码已失效')>=0)?1:0;"
                             + "var net=loginNetDiag();"
+                            + "var netOk=0;var recs=window.__rudaLoginNet||[];"
+                            + "for(var k=0;k<recs.length;k++){var rr=recs[k];"
+                            + "if(rr.indexOf('login')>=0"
+                            + "&&rr.indexOf('qrcode')<0"
+                            + "&&(rr.indexOf('success=true')>=0"
+                            + "||rr.indexOf('code=0')>=0))netOk=1;}"
                             + "var errs=['验证码错误','验证码不正确','验证码已过期','手机号格式','操作频繁',"
                             + "'发送频繁','账号异常','登录失败','网络异常','请先同意','请阅读并同意',"
                             + "'同意协议','验证码不能为空','请输入验证码','请输入手机号',"
                             + "'登录过于频繁','请求过于频繁','系统繁忙','稍后再试'];"
                             + "for(var i=0;i<errs.length;i++){if(t.indexOf(errs[i])>=0)"
-                            + "return JSON.stringify({msg:errs[i],loginUi:ui,url:location.pathname,net:net});}"
-                            + "return JSON.stringify({loginUi:ui,url:location.pathname,net:net});}"
+                            + "return JSON.stringify({msg:errs[i],loginUi:ui,url:location.pathname,net:net,netOk:netOk,hasCode:hasCodeInput()?1:0});}"
+                            + "return JSON.stringify({loginUi:ui,url:location.pathname,net:net,netOk:netOk,hasCode:hasCodeInput()?1:0});}"
                             + "catch(e){return JSON.stringify({loginUi:1});}})();";
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
@@ -1956,7 +2039,47 @@ import androidx.compose.ui.platform.ComposeView;
                             if (o.optInt("loginUi") == 1) {
                                 MainActivity.this.loginUiSeen = true;
                                 MainActivity.this.loginQrNoUiPolls = 0;
-                            } else if (MainActivity.this.hasLoginCookie()
+                            }
+                            /* 登录成功信号不只认登录框消失：
+                               登录接口已回 success/code=0、
+                               或 cookie 指纹较提交前换发且已
+                               过 6 秒、或已离开 /login 且无
+                               验证码框，即使 tab 文案还残留
+                               在 DOM 里也触发候选验证（终判
+                               仍是 user/me guest=false）。 */
+                            long clickedElapsed = MainActivity.this
+                                    .loginSubmitClickedAt == 0L ? 0L
+                                    : System.currentTimeMillis()
+                                            - MainActivity.this
+                                                    .loginSubmitClickedAt;
+                            String fpNow = MainActivity.this
+                                    .loginCookieFingerprint();
+                            boolean successSignal = MainActivity.this
+                                    .loginSubmitPending
+                                    && clickedElapsed > 3000L
+                                    && (o.optInt("netOk") == 1
+                                    || (clickedElapsed > 6000L
+                                            && !fpNow.isEmpty()
+                                            && !fpNow.equals(
+                                                    MainActivity.this
+                                                            .loginSubmitBaselineFp))
+                                    || (!o.optString("url", "")
+                                                    .contains("/login")
+                                            && o.optInt("hasCode") == 0));
+                            if (successSignal
+                                    && MainActivity.this
+                                            .hasLoginCookie()) {
+                                AppLog.i("Login",
+                                        "probe success signal netOk="
+                                        + o.optInt("netOk")
+                                        + " loginUi="
+                                        + o.optInt("loginUi")
+                                        + " url=" + o.optString("url"));
+                                MainActivity.this.requestLoginVerify();
+                                return;
+                            }
+                            if (o.optInt("loginUi") != 1
+                                    && MainActivity.this.hasLoginCookie()
                                     && MainActivity.this.loginUiSeen
                                     && MainActivity.this
                                             .loginGateExitAllowed(false,
