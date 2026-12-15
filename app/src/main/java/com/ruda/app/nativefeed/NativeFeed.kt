@@ -2054,8 +2054,10 @@ private fun saveNoteImage(
 ) {
     if (originalUrl.isBlank()) return
     Haptics.play(activity, Haptics.TAP)
+    // 传原 URL：下载管线候选链先试无水印 ci/sns-img，全灭回退原图，
+    // 只传变换地址时原图已丢，ci 形态失效就整单 404。
     onDownload(
-        rudaNoWatermarkUrl(originalUrl),
+        originalUrl,
         "${noteSafeTitle(note)}_${index + 1}.jpg",
         "image/jpeg"
     )
@@ -2078,14 +2080,14 @@ private fun downloadNote(
         note.imageUrls.isNotEmpty() -> {
             note.imageUrls.forEachIndexed { index, url ->
                 onDownload(
-                    rudaNoWatermarkUrl(url),
+                    url,
                     "${safeTitle}_${index + 1}.jpg",
                     "image/jpeg"
                 )
             }
         }
         note.coverUrl.isNotBlank() -> onDownload(
-            rudaNoWatermarkUrl(note.coverUrl), "$safeTitle.jpg", "image/jpeg"
+            note.coverUrl, "$safeTitle.jpg", "image/jpeg"
         )
         else -> onEmpty()
     }
@@ -2325,7 +2327,7 @@ internal fun GlassCircleButton(
 internal fun SearchGlyph(size: Int = 19) {
     val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.09f
+        val stroke = this.size.minDimension * 0.088f
         drawCircle(
             color = glyphColor,
             radius = this.size.minDimension * 0.30f,
@@ -2356,7 +2358,7 @@ internal fun SearchGlyph(size: Int = 19) {
 internal fun GearGlyph(size: Int = 20) {
     val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.10f
+        val stroke = this.size.minDimension * 0.088f
         val outer = this.size.minDimension * 0.34f
         val tooth = this.size.minDimension * 0.46f
         for (i in 0 until 8) {
@@ -2392,7 +2394,7 @@ internal fun GearGlyph(size: Int = 20) {
 internal fun MenuGlyph(size: Int = 22) {
     val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.09f
+        val stroke = this.size.minDimension * 0.088f
         val c = glyphColor
         listOf(0.38f, 0.62f).forEach { fy ->
             drawLine(
@@ -2424,7 +2426,7 @@ internal fun MoreGlyph(size: Int = 22) {
 internal fun MoonGlyph(size: Int = 20) {
     val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.09f
+        val stroke = this.size.minDimension * 0.088f
         drawArc(
             color = glyphColor,
             startAngle = 55f, sweepAngle = 250f, useCenter = false,
@@ -2441,7 +2443,7 @@ internal fun MoonGlyph(size: Int = 20) {
 internal fun ScanGlyph(size: Int = 20) {
     val glyphColor = if (LocalRudaDark.current) Color(242, 242, 242) else Color(26, 26, 28)
     Canvas(modifier = Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.09f
+        val stroke = this.size.minDimension * 0.088f
         val c = glyphColor
         val w = this.size.width; val h = this.size.height
         // 四角框
@@ -2463,7 +2465,7 @@ internal fun ScanGlyph(size: Int = 20) {
 @Composable
 internal fun PlusGlyph(size: Int = 24) {
     Canvas(modifier = Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.11f
+        val stroke = this.size.minDimension * 0.095f
         drawLine(
             color = Color.White,
             start = Offset(center.x, this.size.height * 0.18f),

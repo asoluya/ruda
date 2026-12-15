@@ -127,10 +127,11 @@ internal fun rudaNoWatermarkUrl(raw: String, maxWidth: Int = 0): String {
     val formatSuffix = if (maxWidth > 0) {
         "?imageView2/2/w/$maxWidth/format/jpg"
     } else {
-        "?imageView2/2/format/jpg"
+        // 全尺寸须带 w/0，缺宽度段 ci 个别形态直接 404。
+        "?imageView2/2/w/0/format/jpg"
     }
     if (host.startsWith("sns-webpic")) {
-        val fileId = path.substringAfterLast('/')
+        val fileId = rudaWebpicFileId(path)
         if (fileId.isNotBlank()) return "https://ci.xiaohongshu.com/$fileId$formatSuffix"
     }
     // query 若以处理指令开头则整段都是指令；否则逐参剥水印与处理参数，
@@ -155,6 +156,19 @@ internal fun rudaNoWatermarkUrl(raw: String, maxWidth: Int = 0): String {
     }
     val suffix = if (keptQuery.isBlank()) "" else "?$keptQuery"
     return "https://$host$path$suffix"
+}
+
+// sns-webpic 路径形态 /日期/签名hash/fileId!处理后缀，fileId 本身可能带
+// notes_pre_post/、spectrum/ 等前缀目录，斜杠是 id 的一部分，
+// 只取尾段拼 ci 会 404（下载全候选同源全灭、显示靠回退原 URL 掩盖）。
+// 只剥日期与签名两段，其余整段保留；形态不符时退回尾段。
+internal fun rudaWebpicFileId(path: String): String {
+    val segments = path.trim('/').split('/').filter { it.isNotBlank() }
+    if (segments.isEmpty()) return ""
+    val dated = segments.size >= 3 &&
+        segments[0].all { it.isDigit() } &&
+        segments[1].length >= 16 && segments[1].all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }
+    return if (dated) segments.drop(2).joinToString("/") else segments.joinToString("/")
 }
 
 data class FeedPage(val notes: List<RudaNote>, val cursorScore: String, val hasMore: Boolean)
@@ -6021,6 +6035,12 @@ class RudaNativeApi(private val bridge: SignBridge) {
             val pre = obj.optString("url_pre")
             if (pre.isNotBlank()) return normalizeRudaImageUrl(pre)
             return normalizeRudaImageUrl(first)
+        }
+        // 只有 file_id 时拼 ci 原图（前缀目录斜杠保留，剥掉会 404）。
+        val fileId = listOf("file_id", "fileId", "trace_id", "traceId")
+            .firstNotNullOfOrNull { obj.optString(it).takeIf { v -> v.isNotBlank() } }
+        if (fileId != null) {
+            return "https://ci.xiaohongshu.com/${fileId.trim('/')}?imageView2/2/w/0/format/jpg"
         }
         val pre = obj.optString("url_pre")
         if (pre.isNotBlank()) return normalizeRudaImageUrl(pre)
