@@ -59,7 +59,10 @@ import top.yukonga.miuix.kmp.theme.lightColorScheme
 class NativeLoginState {
     var status by mutableStateOf("")
     var error by mutableStateOf("")
-    var busy by mutableStateOf(false)
+    // 发码与提交分开：共用 busy 时点获取验证码按钮就误显「登录中…」
+    var sending by mutableStateOf(false)
+    var submitting by mutableStateOf(false)
+    val busy: Boolean get() = sending || submitting
     var codeSentTick by mutableIntStateOf(0)
     var qrBitmap by mutableStateOf<Bitmap?>(null)
     var qrMode by mutableStateOf(false)
@@ -67,7 +70,8 @@ class NativeLoginState {
     fun reset() {
         status = ""
         error = ""
-        busy = false
+        sending = false
+        submitting = false
         qrBitmap = null
         qrMode = false
     }
@@ -235,7 +239,11 @@ private fun NativeLoginScreen(
                         )
                         val sendEnabled = phoneOk && agreed && countdown == 0 && !state.busy
                         Text(
-                            text = if (countdown > 0) "${countdown}s 后重发" else "获取验证码",
+                            text = when {
+                                countdown > 0 -> "${countdown}s 后重发"
+                                state.sending -> "发送中…"
+                                else -> "获取验证码"
+                            },
                             color = if (sendEnabled) LoginRed else LoginSub,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
@@ -283,7 +291,7 @@ private fun NativeLoginScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        if (state.busy) "登录中…" else "登录",
+                        if (state.submitting) "登录中…" else "登录",
                         color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold
                     )
                 }
