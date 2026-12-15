@@ -5746,33 +5746,76 @@ import androidx.compose.ui.platform.ComposeView;
                     showToast("下载失败：" + message);
                 }
 
+                // 下载候选链：图片先试无水印原图形态（ci w/0、sns-img 原图域、
+                // ci 裸文件、ci 限宽），全灭回退传入的原 URL（显示能加载的
+                // 那条），不再只传变换地址导致 ci 失效整单 404。
+                // fileId 可能带 notes_pre_post/、spectrum/ 前缀，斜杠须保留，
+                // 只取尾段拼 ci 必 404；sns-webpic 只剥日期与签名两段。
+                // 视频等非图片域不变换，原地址单候选（带 query 剥离垫底）。
                 private java.util.List<String> downloadUrlCandidates(String url) {
                     java.util.List<String> list = new java.util.ArrayList<>();
                     if (url == null || url.isEmpty()) {
                         return list;
                     }
-                    list.add(url);
                     String noQuery = url;
                     int q = url.indexOf('?');
                     if (q > 0) {
                         noQuery = url.substring(0, q);
                     }
-                    // ci 原图：剥 query 拿原文件，再试限宽转码版。
-                    if (url.contains("ci.xiaohongshu.com/")) {
-                        if (!list.contains(noQuery)) {
-                            list.add(noQuery);
+                    String fileId = null;
+                    if (url.contains("sns-webpic") && url.contains("xhscdn.com/")) {
+                        String path = noQuery.substring(noQuery.indexOf("xhscdn.com/") + 11);
+                        int bang = path.indexOf('!');
+                        if (bang >= 0) {
+                            path = path.substring(0, bang);
                         }
-                        String capped = noQuery + "?imageView2/2/w/1440/format/jpg";
-                        if (!list.contains(capped)) {
-                            list.add(capped);
+                        String[] seg = path.split("/");
+                        java.util.List<String> parts = new java.util.ArrayList<>();
+                        for (String s : seg) {
+                            if (!s.isEmpty()) {
+                                parts.add(s);
+                            }
                         }
-                    } else if (url.contains("xhscdn.com/") && q > 0) {
-                        // sns-webpic 带处理 query 时剥掉再试（感叹号后缀保留在路径里）。
-                        if (!list.contains(noQuery)) {
-                            list.add(noQuery);
+                        if (parts.size() >= 3 && parts.get(0).matches("\\d+")
+                                && parts.get(1).matches("[0-9a-fA-F]{16,}")) {
+                            parts = parts.subList(2, parts.size());
+                        }
+                        if (!parts.isEmpty()) {
+                            fileId = String.join("/", parts);
+                        }
+                    } else if (url.contains("ci.xiaohongshu.com/")) {
+                        fileId = noQuery.substring(
+                                noQuery.indexOf("ci.xiaohongshu.com/") + 19);
+                        int bang = fileId.indexOf('!');
+                        if (bang >= 0) {
+                            fileId = fileId.substring(0, bang);
+                        }
+                        if (fileId.isEmpty()) {
+                            fileId = null;
                         }
                     }
+                    if (fileId != null) {
+                        addCandidate(list, "https://ci.xiaohongshu.com/" + fileId
+                                + "?imageView2/2/w/0/format/jpg");
+                        addCandidate(list, "https://sns-img-bd.xhscdn.com/" + fileId
+                                + "?imageView2/2/w/0/format/jpg");
+                        addCandidate(list, "https://ci.xiaohongshu.com/" + fileId);
+                        addCandidate(list, "https://sns-img-hw.xhscdn.com/" + fileId
+                                + "?imageView2/2/w/0/format/jpg");
+                        addCandidate(list, "https://ci.xiaohongshu.com/" + fileId
+                                + "?imageView2/2/w/1440/format/jpg");
+                    }
+                    addCandidate(list, url);
+                    if (url.contains("xhscdn.com/") && q > 0) {
+                        addCandidate(list, noQuery);
+                    }
                     return list;
+                }
+
+                private void addCandidate(java.util.List<String> list, String candidate) {
+                    if (candidate != null && !candidate.isEmpty() && !list.contains(candidate)) {
+                        list.add(candidate);
+                    }
                 }
 
                 private void performHttpDownloadOnce(String str, String str2, String str3, String str4,
