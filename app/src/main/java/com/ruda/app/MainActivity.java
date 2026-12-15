@@ -136,6 +136,8 @@ import androidx.compose.ui.platform.ComposeView;
                 private boolean loginGatePolling;
                 private boolean captchaConfirmPending;
                 private boolean loginUiSeen;
+                private int loginGateNoUiPolls;
+                private boolean loginUiEnsuring;
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
@@ -566,7 +568,7 @@ import androidx.compose.ui.platform.ComposeView;
                             MainActivity.this.loadingOverlay.setVisibility(MainActivity.BLOB_PREPARING);
                             MainActivity.this.loadingOverlay.postDelayed(MainActivity.this.initialLoadingTimeout, 20000L);
                             MainActivity.this.topProgress.setVisibility(MainActivity.BLOB_PREPARING);
-                            if (!MainActivity.this.hasLoginCookie()) {
+                            if (!MainActivity.this.isVerifiedLogin()) {
                                 MainActivity.this.enterLoginGate();
                                 MainActivity.this.updateNativeVisibility();
                                 MainActivity.this.webView.loadUrl(LOGIN_URL);
@@ -580,8 +582,11 @@ import androidx.compose.ui.platform.ComposeView;
 
                 /* JADX INFO: Access modifiers changed from: private */
 /* 269 */       public void startWebExperience(Bundle bundle) {
-                    if (!hasLoginCookie()) {
-                        /* 未登录（含首次进 app）：原生登录页 + 官方登录页垫底，不进发现流 */
+                    if (!isVerifiedLogin()) {
+                        /* 未登录/未验证（含首次、登录失败杀进程重开）：
+                           游客 web_session 也存在，只看 cookie 会误判已登录
+                           卡发现页获取中。须此前真登录成功验证过的 cookie
+                           指纹才直进；否则入闸门，轮询 DOM 佐证后退出。 */
                         enterLoginGate();
                         updateNativeVisibility();
                         this.webView.loadUrl(LOGIN_URL);
@@ -611,6 +616,33 @@ import androidx.compose.ui.platform.ComposeView;
                     } catch (Exception e) {
                     }
                     return false;
+                }
+
+                private String loginCookieFingerprint() {
+                    try {
+                        String cookie = CookieManager.getInstance()
+                                .getCookie("https://www.xiaohongshu.com");
+                        if (cookie == null) return "";
+                        for (String part : cookie.split(";")) {
+                            String kv = part.trim();
+                            if (kv.startsWith("web_session=")) {
+                                String v = kv.substring(
+                                        "web_session=".length());
+                                return String.valueOf(v.hashCode())
+                                        + ":" + v.length();
+                            }
+                        }
+                    } catch (Exception e) {
+                    }
+                    return "";
+                }
+
+                private boolean isVerifiedLogin() {
+                    if (!hasLoginCookie()) return false;
+                    String saved = getSharedPreferences(PREFS_NAME, 0)
+                            .getString("verified_login_fp", "");
+                    return !saved.isEmpty()
+                            && saved.equals(loginCookieFingerprint());
                 }
 
                 /* 登录页期间轮询：SPA 登录成功不一定触发整页加载。
@@ -669,9 +701,22 @@ import androidx.compose.ui.platform.ComposeView;
                                     if (loginUi) {
                                         MainActivity.this.loginUiSeen = true;
                                     }
+                                    if (!loginUi) {
+                                        MainActivity.this
+                                                .loginGateNoUiPolls++;
+                                    } else {
+                                        MainActivity.this
+                                                .loginGateNoUiPolls = 0;
+                                    }
+                                    /* 已真登录但未验证指纹时 /login 可能
+                                       不跳转也不弹框：连续 4 轮无登录框
+                                       (约 6 秒)同样算 DOM 佐证退出，
+                                       游客则框会出现、计数清零留闸门。 */
                                     boolean canExit = !loginUi
                                             && (MainActivity.this.loginUiSeen
-                                            || !url.contains("/login"));
+                                            || !url.contains("/login")
+                                            || MainActivity.this
+                                                    .loginGateNoUiPolls >= 4);
                                     if (canExit
                                             && MainActivity.this
                                                     .hasLoginCookie()) {
@@ -698,10 +743,14 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginGateActive = true;
                     this.webLoginFallback = false;
                     this.loginUiSeen = false;
+                    this.loginGateNoUiPolls = 0;
                     this.loginState.reset();
                 }
 
                 private void exitLoginGate() {
+                    getSharedPreferences(PREFS_NAME, 0).edit()
+                            .putString("verified_login_fp",
+                                    loginCookieFingerprint()).apply();
                     this.loginGateActive = false;
                     this.webLoginFallback = false;
                     this.loginState.reset();
@@ -795,7 +844,31 @@ import androidx.compose.ui.platform.ComposeView;
                         + "||x.indexOf('图形验证码')>=0||x.indexOf('拖动滑块')>=0)return true;}"
                         + "return false;}"
                         + "function switchTab(texts){var b=findBtn(texts);if(b){clickEl(b);return true;}"
-                        + "return false;}";
+                        + "return false;}"
+                        /* 登录框未弹出时主动唤起：/login 有时只落到发现页，
+                           顶栏只有一个「登录」入口，不点它登录框永远不出现，
+                           发码重试只能干等到报「登录框未就绪」。只认精确
+                           文案（防点中「登录后查看」之类），取面积最小者；
+                           协议链接照旧永不点。 */
+                        /* 框已开（tab 文案在）就不唤起，防点中框内「登录」提交钮 */
+                        + "function summonLogin(){var pt=pageText();"
+                        + "if(pt.indexOf('扫码登录')>=0||pt.indexOf('手机号登录')>=0"
+                        + "||pt.indexOf('验证码登录')>=0)return false;"
+                        + "var want=['登录','立即登录',"
+                        + "'登录/注册','注册/登录','手机号登录','验证码登录'];"
+                        + "var els=document.querySelectorAll("
+                        + "'button,a,div,span,p,li,[role=button]');"
+                        + "var best=null,bestArea=1e18,bestRank=1e9;"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];"
+                        + "if(!vis(e)||isAgreeLink(e))continue;"
+                        + "var t=norm(e.textContent||'');"
+                        + "var rank=want.indexOf(t);if(rank<0)continue;"
+                        + "var r=e.getBoundingClientRect();"
+                        + "if(r.width<20||r.height<14)continue;"
+                        + "var area=r.width*r.height;"
+                        + "if(rank<bestRank||(rank===bestRank&&area<bestArea))"
+                        + "{bestRank=rank;bestArea=area;best=e;}}"
+                        + "if(best){clickEl(best);return true;}return false;}";
 
                 private void nativeLoginSendCode(String phone) {
                     if (this.webView == null) return;
@@ -820,8 +893,10 @@ import androidx.compose.ui.platform.ComposeView;
                             + "if(!cin)switchTab(['手机号登录','手机登录','验证码登录',"
                             + "'短信登录','短信验证码登录']);"
                             + "var inp=findInput(['手机号','手机号码','tel','phone']);"
-                            + "if(!inp)return JSON.stringify({ok:0,retry:1,"
-                            + "msg:'登录框未就绪，稍后再试'});"
+                            + "if(!inp){var summoned=summonLogin();"
+                            + "return JSON.stringify({ok:0,retry:1,noBox:1,"
+                            + "summoned:summoned?1:0,"
+                            + "msg:'登录框未就绪，稍后再试'});}"
                             + "agree();setVal(inp," + JSONObject.quote(phone) + ");agree();"
                             + "cin=findInput(['验证码','one-time-code']);"
                             + "var texts=['获取验证码','发送验证码','获取短信验证码',"
@@ -847,10 +922,27 @@ import androidx.compose.ui.platform.ComposeView;
                         public void onReceiveValue(String value) {
                             JSONObject o = parseJsJson(value);
                             if (o != null && o.optInt("retry") == 1
-                                    && attempt < 5
+                                    && attempt < 11
                                     && MainActivity.this.webView != null
                                     && MainActivity.this.loginGateActive) {
-                                long delay = 350L + attempt * 350L;
+                                if (o.optInt("noBox") == 1) {
+                                    MainActivity.this.loginState
+                                            .setStatus("正在打开登录框…");
+                                    String url = MainActivity.this.webView
+                                            .getUrl();
+                                    boolean onLogin = url != null
+                                            && url.contains("/login");
+                                    /* 唤起数次仍无框：不在 /login 就导航过去，
+                                       在 /login 还无框就整页重载一次，
+                                       别干等到报错。 */
+                                    if (attempt == 4 && !onLogin) {
+                                        MainActivity.this.webView
+                                                .loadUrl(LOGIN_URL);
+                                    } else if (attempt == 8 && onLogin) {
+                                        MainActivity.this.webView.reload();
+                                    }
+                                }
+                                long delay = 400L + attempt * 300L;
                                 MainActivity.this.webView.postDelayed(new Runnable() {
                                     @Override
                                     public void run() {
@@ -866,7 +958,9 @@ import androidx.compose.ui.platform.ComposeView;
                                 MainActivity.this.loginState.setStatus("");
                                 String msg = o.optString("msg",
                                         "未找到获取验证码按钮");
-                                if (msg.indexOf("未找到") >= 0) {
+                                if (o.optInt("noBox") == 1) {
+                                    msg = "登录框未打开，请点下方网页登录";
+                                } else if (msg.indexOf("未找到") >= 0) {
                                     msg = "未找到获取验证码按钮，请使用网页登录";
                                 }
                                 MainActivity.this.loginState.setError(msg);
@@ -882,12 +976,24 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginState.setBusy(true);
                     this.loginState.setError("");
                     this.loginState.setStatus("登录中…");
+                    nativeLoginSubmitAttempt(phone, code, 0);
+                }
+
+                /* 与发码同理：登录框未弹出先唤起+等待重试，不直接报错。 */
+                private void nativeLoginSubmitAttempt(final String phone,
+                        final String code, final int attempt) {
+                    if (this.webView == null || !this.loginGateActive) {
+                        this.loginState.setBusy(false);
+                        return;
+                    }
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
                             + "if(!findInput(['手机号','手机号码','tel']))"
                             + "switchTab(['手机号登录','验证码登录','短信登录']);"
                             + "var inp=findInput(['手机号','手机号码','tel']);"
                             + "var cin=findInput(['验证码']);"
-                            + "if(!inp||!cin)return JSON.stringify({ok:0,msg:'登录框未就绪，稍后再试'});"
+                            + "if(!inp||!cin){summonLogin();"
+                            + "return JSON.stringify({ok:0,retry:1,noBox:1,"
+                            + "msg:'登录框未就绪，稍后再试'});}"
                             + "agree();setVal(inp," + JSONObject.quote(phone) + ");"
                             + "setVal(cin," + JSONObject.quote(code) + ");"
                             + "var root=cin;for(var k=0;k<8&&root.parentElement;k++)root=root.parentElement;"
@@ -898,6 +1004,43 @@ import androidx.compose.ui.platform.ComposeView;
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
+                            JSONObject o = parseJsJson(value);
+                            if (o != null && o.optInt("retry") == 1
+                                    && attempt < 11
+                                    && MainActivity.this.webView != null
+                                    && MainActivity.this.loginGateActive) {
+                                MainActivity.this.loginState
+                                        .setStatus("正在打开登录框…");
+                                String url = MainActivity.this.webView
+                                        .getUrl();
+                                boolean onLogin = url != null
+                                        && url.contains("/login");
+                                if (attempt == 4 && !onLogin) {
+                                    MainActivity.this.webView
+                                            .loadUrl(LOGIN_URL);
+                                } else if (attempt == 8 && onLogin) {
+                                    MainActivity.this.webView.reload();
+                                }
+                                MainActivity.this.webView.postDelayed(
+                                        new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                MainActivity.this
+                                                        .nativeLoginSubmitAttempt(
+                                                                phone, code,
+                                                                attempt + 1);
+                                            }
+                                        }, 400L + attempt * 300L);
+                                return;
+                            }
+                            if (o != null && o.optInt("retry") == 1) {
+                                MainActivity.this.loginState.setBusy(false);
+                                MainActivity.this.loginState.setStatus("");
+                                MainActivity.this.loginState.setError(
+                                        "登录框未打开，请点下方网页登录");
+                                return;
+                            }
+                            MainActivity.this.loginState.setStatus("登录中…");
                             handleLoginJsResult(value, false);
                             // 点完等官方校验：错误文案/滑块延迟出现，1.6s 后再探一次。
                             if (MainActivity.this.webView != null) {
@@ -1038,7 +1181,8 @@ import androidx.compose.ui.platform.ComposeView;
                             + "for(var j=0;j<cs.length;j++){var r2=cs[j].getBoundingClientRect();"
                             + "if(vis(cs[j])&&r2.width>=80&&r2.width<=360){"
                             + "try{best=cs[j].toDataURL('image/png');}catch(e){}break;}}}"
-                            + "if(!best)switchTab(['扫码登录','二维码登录']);"
+                            + "if(!best&&!switchTab(['扫码登录','二维码登录']))"
+                            + "summonLogin();"
                             + "return JSON.stringify({qr:best||''});"
                             + "}catch(e){return JSON.stringify({qr:''});}})();";
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
@@ -1104,15 +1248,64 @@ import androidx.compose.ui.platform.ComposeView;
                                 });
                         return;
                     }
-                    this.webView.evaluateJavascript(
-                            "(function(){try{var t=document.body?document.body.innerText:'';"
-                            + "if(t.indexOf('扫码登录')>=0||t.indexOf('手机号登录')>=0"
-                            + "||t.indexOf('验证码登录')>=0)return;"
-                            + "var els=document.querySelectorAll('button,a,div,span');"
-                            + "for(var i=0;i<els.length;i++){var e=els[i];"
-                            + "if(e.children.length===0&&(e.textContent||'').trim()==='登录'"
-                            + "&&e.offsetParent!==null){e.click();return;}}}catch(e){}})();",
-                            null);
+                    ensureLoginUiAttempt(0);
+                }
+
+                /* 登录框 SPA 渲染常晚于 onPageFinished，旧版只探一次：
+                   那一刻框没出来、入口没找到，就再没人唤起它，用户点
+                   获取验证码只能等到「登录框未就绪」。改轮询唤起：
+                   框已在则停，不在就点「登录」入口，间隔 700ms 最多
+                   10 次；防并发叠加。 */
+                private void ensureLoginUiAttempt(final int attempt) {
+                    if (this.webView == null || !this.loginGateActive
+                            || attempt > 10) {
+                        this.loginUiEnsuring = false;
+                        return;
+                    }
+                    if (attempt == 0) {
+                        if (this.loginUiEnsuring) return;
+                        this.loginUiEnsuring = true;
+                    }
+                    String js = "(function(){try{" + LOGIN_JS_HELPERS
+                            + "var t=pageText();"
+                            + "if(t.indexOf('扫码登录')>=0"
+                            + "||t.indexOf('手机号登录')>=0"
+                            + "||t.indexOf('验证码登录')>=0)"
+                            + "return JSON.stringify({ui:1});"
+                            + "var s=summonLogin();"
+                            + "return JSON.stringify({ui:0,summoned:s?1:0});"
+                            + "}catch(e){return JSON.stringify({ui:0});}})();";
+                    this.webView.evaluateJavascript(js,
+                            new ValueCallback<String>() {
+                                @Override
+                                public void onReceiveValue(String value) {
+                                    JSONObject o = parseJsJson(value);
+                                    if (o != null && o.optInt("ui") == 1) {
+                                        MainActivity.this.loginUiSeen = true;
+                                        MainActivity.this.loginUiEnsuring
+                                                = false;
+                                        return;
+                                    }
+                                    if (MainActivity.this.webView == null
+                                            || !MainActivity.this
+                                                    .loginGateActive
+                                            || MainActivity.this
+                                                    .isFinishing()) {
+                                        MainActivity.this.loginUiEnsuring
+                                                = false;
+                                        return;
+                                    }
+                                    MainActivity.this.webView.postDelayed(
+                                            new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    MainActivity.this
+                                                            .ensureLoginUiAttempt(
+                                                                    attempt + 1);
+                                                }
+                                            }, 700L);
+                                }
+                            });
                 }
 
                 private void scheduleClipboardLinkCheck() {
