@@ -156,6 +156,15 @@ import androidx.compose.ui.platform.ComposeView;
                 private String loginQrBaselineFp = "";
                 private int loginQrNoUiPolls;
                 private boolean loginUiEnsuring;
+                /* 退闸门真伪验证：DOM 判定只算候选，须经劫持桥截
+                   user/me guest=false 才放行。游客 web_session 也在、
+                   登录框提交失败也会消失，只看 DOM+cookie 会把游客
+                   放进发现流并把游客指纹存成已验证（ruda-9 真机
+                   guest=true 全页获取中，冷启动还直进不再入闸门）。 */
+                private boolean loginVerifyPending;
+                private int loginVerifyRetries;
+                private String loginVerifyFailedFp = "";
+                private String loginSubmitBaselineFp = "";
                 /* 发码/提交代次：重试链回调若被页面导航吞掉，靠代次+
                    看门狗推进/超时释放忙碌态，防按钮永久「登录中…」。 */
                 private int loginSendGen;
@@ -670,10 +679,14 @@ import androidx.compose.ui.platform.ComposeView;
                     return "";
                 }
 
+                /* 指纹键 v2：旧键 verified_login_fp 可能存的是
+                   DOM 误退时游客 web_session 的指纹（已毒化，
+                   冷启动直进永不入闸门），一律作废。v2 只在
+                   user/me guest=false 验证通过后写入。 */
                 private boolean isVerifiedLogin() {
                     if (!hasLoginCookie()) return false;
                     String saved = getSharedPreferences(PREFS_NAME, 0)
-                            .getString("verified_login_fp", "");
+                            .getString("verified_login_fp_v2", "");
                     return !saved.isEmpty()
                             && saved.equals(loginCookieFingerprint());
                 }
@@ -831,12 +844,16 @@ import androidx.compose.ui.platform.ComposeView;
                                     if (canExit
                                             && MainActivity.this
                                                     .hasLoginCookie()) {
+                                        /* DOM 只算候选：先经桥截
+                                           user/me，guest=false
+                                           才真退闸门。 */
                                         AppLog.i("Login",
-                                                "gate exit verified, url="
+                                                "gate exit candidate, url="
                                                 + url);
-                                        MainActivity.this.exitLoginGate();
-                                        MainActivity.this.loginGatePolling
-                                                = false;
+                                        MainActivity.this
+                                                .requestLoginVerify();
+                                        MainActivity.this.webView
+                                                .postDelayed(poll, 1500L);
                                         return;
                                     }
                                     if (MainActivity.this.webView != null) {
@@ -850,6 +867,115 @@ import androidx.compose.ui.platform.ComposeView;
                             });
                 }
 
+                /* 退闸门候选验证：cookie 先落盘，再让原生层经劫持
+                   桥重载 explore 截官方 user/me。guest=false 才
+                   exitLoginGate；guest=true 留登录页报错并记下失败
+                   指纹，同指纹不再重复验证（防轮询每 1.5 秒重载
+                   桥页），须重新提交/扫码换指纹才再验；超时重试
+                   一次后报错留页。验证期间状态显「正在确认登录…」。 */
+                private void requestLoginVerify() {
+                    if (!this.loginGateActive || this.loginVerifyPending
+                            || !this.activityResumed) {
+                        return;
+                    }
+                    String fp = loginCookieFingerprint();
+                    if (!this.loginSubmitPending
+                            && !fp.isEmpty()
+                            && fp.equals(this.loginVerifyFailedFp)) {
+                        return;
+                    }
+                    this.loginVerifyPending = true;
+                    CookieManager.getInstance().flush();
+                    AppLog.i("Login", "verify user/me, fpChanged="
+                            + (!fp.equals(this.loginSubmitBaselineFp))
+                            + " submitPending=" + this.loginSubmitPending);
+                    this.loginState.setStatus("正在确认登录…");
+                    this.nativeState.setOnLoginVerified(
+                            new kotlin.jvm.functions.Function2<Boolean,
+                                    String, kotlin.Unit>() {
+                                @Override
+                                public kotlin.Unit invoke(Boolean ok,
+                                        String diag) {
+                                    MainActivity.this
+                                            .onLoginVerifiedResult(
+                                                    Boolean.TRUE.equals(ok),
+                                                    diag == null ? "" : diag);
+                                    return kotlin.Unit.INSTANCE;
+                                }
+                            });
+                    this.nativeState.setLoginVerifyEpoch(
+                            this.nativeState.getLoginVerifyEpoch() + 1);
+                }
+
+                private void onLoginVerifiedResult(boolean ok,
+                        String diag) {
+                    this.loginVerifyPending = false;
+                    if (!this.loginGateActive || this.isFinishing()) {
+                        return;
+                    }
+                    if (ok) {
+                        AppLog.i("Login",
+                                "user/me guest=false, exit gate");
+                        this.loginVerifyRetries = 0;
+                        this.loginVerifyFailedFp = "";
+                        exitLoginGate();
+                        return;
+                    }
+                    if (diag.startsWith("timeout")
+                            && this.loginVerifyRetries < 1
+                            && this.activityResumed) {
+                        this.loginVerifyRetries++;
+                        AppLog.i("Login", "verify timeout, retry: "
+                                + diag);
+                        if (this.webView != null) {
+                            this.webView.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    MainActivity.this
+                                            .requestLoginVerify();
+                                }
+                            }, 2000L);
+                        }
+                        return;
+                    }
+                    this.loginVerifyRetries = 0;
+                    boolean guest = diag.startsWith("guest=true");
+                    if (guest) {
+                        this.loginVerifyFailedFp =
+                                loginCookieFingerprint();
+                    }
+                    /* 登录没真建立：清毒化指纹、回等填码态、留
+                       登录页报错，并把主 WebView 拉回登录页重新
+                       唤起登录框（候选时它可能已落 explore）。 */
+                    getSharedPreferences(PREFS_NAME, 0).edit()
+                            .remove("verified_login_fp")
+                            .remove("verified_login_fp_v2").apply();
+                    this.loginSubmitPending = false;
+                    this.loginCodeAwaiting = true;
+                    this.loginQrAwaiting = false;
+                    this.loginQrBaselineFp = "";
+                    this.loginQrNoUiPolls = 0;
+                    this.loginUiSeen = false;
+                    this.loginGateNoUiPolls = 0;
+                    this.loginState.setSubmitting(false);
+                    this.loginState.setSending(false);
+                    this.loginState.setStatus("");
+                    this.loginState.setError(guest
+                            ? "登录未生效（仍是游客状态），请重新获取验证码登录，或点下方网页登录"
+                            : "登录确认超时，请重试或点下方网页登录");
+                    AppLog.i("Login", "verify failed, stay gate: "
+                            + diag);
+                    /* 网页兜底登录同样没生效时切回原生登录页
+                       显示报错，不把用户留在官方页干等。 */
+                    this.webLoginFallback = false;
+                    updateNativeVisibility();
+                    if (this.webView != null) {
+                        this.webView.loadUrl(LOGIN_URL);
+                        ensureLoginUi();
+                        startLoginGatePoll();
+                    }
+                }
+
                 private void enterLoginGate() {
                     this.loginGateActive = true;
                     this.webLoginFallback = false;
@@ -860,13 +986,24 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginQrAwaiting = false;
                     this.loginQrBaselineFp = "";
                     this.loginQrNoUiPolls = 0;
+                    this.loginVerifyPending = false;
+                    this.loginVerifyRetries = 0;
+                    this.loginVerifyFailedFp = "";
+                    this.loginSubmitBaselineFp = "";
                     this.loginState.reset();
                 }
 
+                /* 只许 user/me guest=false 验证通过后调用：
+                   此刻存的指纹才是真登录会话，冷启动可直进。 */
                 private void exitLoginGate() {
+                    CookieManager.getInstance().flush();
                     getSharedPreferences(PREFS_NAME, 0).edit()
-                            .putString("verified_login_fp",
+                            .remove("verified_login_fp")
+                            .putString("verified_login_fp_v2",
                                     loginCookieFingerprint()).apply();
+                    this.loginVerifyPending = false;
+                    this.loginVerifyRetries = 0;
+                    this.loginVerifyFailedFp = "";
                     this.loginGateActive = false;
                     this.webLoginFallback = false;
                     this.loginCodeAwaiting = false;
@@ -1250,6 +1387,11 @@ import androidx.compose.ui.platform.ComposeView;
 
                 private void nativeLoginSubmit(String phone, String code) {
                     if (this.webView == null) return;
+                    /* 记提交前指纹：验证时对照 web_session 是否真
+                       换发（日志诊断）；新提交清失败指纹允许再验。 */
+                    this.loginSubmitBaselineFp = loginCookieFingerprint();
+                    this.loginVerifyFailedFp = "";
+                    this.loginVerifyRetries = 0;
                     this.loginQrAwaiting = false;
                     this.loginQrBaselineFp = "";
                     this.loginQrNoUiPolls = 0;
@@ -1455,9 +1597,10 @@ import androidx.compose.ui.platform.ComposeView;
                                     && MainActivity.this
                                             .loginGateExitAllowed(false,
                                                     o.optString("url", ""))) {
-                                // 登录框已消失且统一判定放行：真登录成功
+                                // 登录框已消失且统一判定放行：只是候选，
+                                // 须 user/me guest=false 佐证才退
                                 // （等填码/扫码等待未真成功时不退）
-                                MainActivity.this.exitLoginGate();
+                                MainActivity.this.requestLoginVerify();
                                 return;
                             }
                             if (o.optInt("captcha") == 1) {
