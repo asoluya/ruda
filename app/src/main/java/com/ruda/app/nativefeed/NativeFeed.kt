@@ -538,7 +538,7 @@ private fun FeedScreen(
     // 发现页无频道排顶栏更矮，内容上移不留白；关注/同城有副标题行保持原高。
     // 沉浸式：内容延伸到状态栏下，顶栏与内容顶部另加状态栏安全距。
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val contentTopPadding = (if (feedTab == "发现") 228.dp else 192.dp) + statusTopPadding
+    val contentTopPadding = (if (feedTab == "发现") 172.dp else 136.dp) + statusTopPadding
     // 接近底部自动续翻。
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -671,36 +671,8 @@ private fun FeedScreen(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            // 三排：搜索框整排 + 扫码钮（点框进原生搜索）。
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(23.dp))
-                        .background(Color.White)
-                        .clickable { onOpenSearch() }
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SearchGlyph(17)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "搜索笔记、用户、好物",
-                        color = colors.secondaryText, fontSize = 15.sp
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                GlassCircleButton(backdrop, size = 46, onClick = { onOpenScan() }) {
-                    ScanGlyph()
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
             if (feedTab == "发现") {
-                // 四排：频道胶囊，选中红色实心。
+                // 三排：频道胶囊，选中红色实心。
                 val channels = listOf(
                     "推荐" to RECOMMEND_CATEGORY,
                     "旅行" to "homefeed.travel_v3",
