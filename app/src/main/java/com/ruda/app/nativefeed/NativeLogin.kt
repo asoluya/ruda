@@ -95,14 +95,14 @@ private val LoginRed = Color(0xFFFF2442)
 
 // 日夜两套登录配色，state.dark 驱动（菜单开关持久化后同步进来）。
 private class LoginPalette(dark: Boolean) {
-    val bg = if (dark) Color(0xFF0A0A0A) else Color(0xFFF7F7F8)
-    val card = if (dark) Color(0xFF1C1C1E) else Color.White
-    val field = if (dark) Color(0xFF242426) else Color(0xFFF5F5F6)
-    val text = if (dark) Color(0xFFF2F2F2) else Color(0xFF1A1A1A)
-    val sub = if (dark) Color(0xFFA8A8A8) else Color(0xFF8A8A8F)
-    val divider = if (dark) Color(0xFF2C2C2E) else LocalLoginPalette.current.divider
-    val ring = if (dark) Color(0xFF48484A) else LocalLoginPalette.current.ring
-    val disabledBtn = if (dark) Color(0xFF5A2A32) else LocalLoginPalette.current.disabledBtn
+    val bg: Color = if (dark) Color(0xFF0A0A0A) else Color(0xFFF7F7F8)
+    val card: Color = if (dark) Color(0xFF1C1C1E) else Color.White
+    val field: Color = if (dark) Color(0xFF242426) else Color(0xFFF5F5F6)
+    val text: Color = if (dark) Color(0xFFF2F2F2) else Color(0xFF1A1A1A)
+    val sub: Color = if (dark) Color(0xFFA8A8A8) else Color(0xFF8A8A8F)
+    val divider: Color = if (dark) Color(0xFF2C2C2E) else Color(0xFFE6E6E8)
+    val ring: Color = if (dark) Color(0xFF48484A) else Color(0xFFC9C9CE)
+    val disabledBtn: Color = if (dark) Color(0xFF5A2A32) else Color(0xFFFFC2CC)
 }
 
 private val LocalLoginPalette = compositionLocalOf { LoginPalette(false) }
@@ -398,13 +398,13 @@ private fun LoginTab(label: String, selected: Boolean, modifier: Modifier, onCli
 }
 
 @Composable
-private fun LocalLoginPalette.current.fieldBox(content: @Composable () -> Unit) {
+private fun LoginPalette.fieldBox(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(52.dp)
             .clip(CircleShape)
-            .background(LocalLoginPalette.current.field)
+            .background(field)
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.CenterStart
     ) {
