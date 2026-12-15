@@ -160,6 +160,13 @@ class NativeShellState {
     // 登录成功代次：退闸门时 Java 侧递增，原生层据此整桥重置并
     // 强制重拉发现流（桥页游客态/旧 waiter 不清则永远获取中）。
     var loginEpoch by mutableStateOf(0)
+    // 退闸门前登录真伪验证代次：Java 侧 DOM 判定只是候选，
+    // 递增此代次让原生层经劫持桥截 user/me，guest=false 才
+    // 回调放行。游客 web_session 也存在、登录框也会消失，
+    // 只看 DOM+cookie 会把游客误放进发现流（guest=true）。
+    var loginVerifyEpoch by mutableStateOf(0)
+    // 验证结果回调（Java 注册）：(guest=false 是否成立, 诊断)。
+    var onLoginVerified: ((Boolean, String) -> Unit)? = null
 }
 
 // 发现页默认且固定推荐流，不再提供频道选择。
@@ -278,6 +285,17 @@ private fun NativeRoot(
     // 登录成功：整桥以登录态重置（清游客截获/作废旧 waiter/重载
     // explore），预加载标记清零后由上面效应在下次显示时重跑；
     // 发现流重拉在 FeedScreen 按同一代次触发。
+    // 退闸门候选验证：桥页重载 explore 截官方 user/me，
+    // guest=false 才回调 Java 放行；guest=true/超时回调失败，
+    // Java 留登录页报错。闸门期原生层 GONE 但组合存活，桥页
+    // 照常加载（此前游客期 qrcode 截获即证明）。
+    LaunchedEffect(state.loginVerifyEpoch) {
+        if (state.loginVerifyEpoch > 0) {
+            api.verifyLoginSession { ok, diag ->
+                state.onLoginVerified?.invoke(ok, diag)
+            }
+        }
+    }
     LaunchedEffect(state.loginEpoch) {
         if (state.loginEpoch > 0) {
             api.resetForLogin()
@@ -586,8 +604,9 @@ private fun FeedScreen(
                 .statusBarsPadding()
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            // 顶栏单排：菜单（原月亮钮位）+ 关注/发现/附近胶囊 + 头像 + 更多 + 搜索。
-            // 圆钮尺寸与原第二排一致（全 46，同搜索钮）；月亮钮去除。
+            // 顶栏单排：左菜单圆钮 + 关注/发现/附近大胶囊占满 + 右搜索圆钮。
+            // 圆钮 46 与胶囊同高（胶囊 padding 4 + 内容 38），间距 4 不变；
+            // 头像/更多钮已去除（「我」走底栏，设置走菜单钮）。
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -600,6 +619,7 @@ private fun FeedScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
+                        .height(46.dp)
                         .liquidGlass(backdrop, RoundedCornerShape(26.dp), surfaceAlpha = 0.45f)
                         .padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -609,6 +629,7 @@ private fun FeedScreen(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .fillMaxHeight()
                                 .then(
                                     if (selected) Modifier
                                         .clip(RoundedCornerShape(22.dp))
@@ -658,30 +679,6 @@ private fun FeedScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.width(4.dp))
-                val selfAvatar = remember {
-                    activity.getSharedPreferences("native_bridge", android.content.Context.MODE_PRIVATE)
-                        .getString("self_avatar_v2", "") ?: ""
-                }
-                Box(
-                    modifier = Modifier
-                        .size(46.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .clickable { onOpenMe() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (selfAvatar.isNotBlank()) {
-                        AvatarAsyncImage(selfAvatar, Modifier.fillMaxSize())
-                    } else {
-                        GlassIcon(R.drawable.ic_glass_me, 25)
-                    }
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                GlassCircleButton(backdrop, size = 46, onClick = {
-                    Haptics.play(activity, Haptics.TAP)
-                    activity.openSettings()
-                }) { MoreGlyph() }
                 Spacer(modifier = Modifier.width(4.dp))
                 GlassCircleButton(backdrop, size = 46, onClick = { onOpenSearch() }) {
                     SearchGlyph()

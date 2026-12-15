@@ -845,6 +845,77 @@ class SignBridge(context: Context) {
         }
     }
 
+    // 退闸门前登录真伪验证：清旧截获、cookie 落盘后重载 explore，
+    // 只认本次加载官方自己发的 user/me。guest=false 才算真登录；
+    // guest=true 是游客会话（web_session 照样存在、登录框照样
+    // 消失，DOM+cookie 判定会被骗，ruda-9 真机即此）。超时/无
+    // guest 字段回 diag 前缀区分，调用方决定重试或报错。
+    fun verifyLoginSession(onDone: (Boolean, String) -> Unit) {
+        main.post {
+            if (destroyed) {
+                onDone(false, "timeout:bridge-dead")
+                return@post
+            }
+            val verifyStartAt = System.currentTimeMillis()
+            captures.forEach { it.consumed = true }
+            ssrUsed = false
+            pageTag = "explore"
+            started = true
+            CookieManager.getInstance().flush()
+            stage("登录验证 route=hijack 重载 explore 等 user/me…")
+            awaitCapture(
+                path = "/api/sns/web/v2/user/me",
+                match = { capture ->
+                    val root = runCatching { JSONObject(capture.text) }
+                        .getOrNull()
+                    val data = root?.optJSONObject("data")
+                    capture.at >= verifyStartAt && root != null &&
+                        (data?.has("guest") == true ||
+                        root.has("guest") ||
+                        data?.has("red_id") == true ||
+                        data?.has("user_id") == true)
+                },
+                retrigger = false,
+                trigger = {
+                    webView.stopLoading()
+                    webView.loadUrl("https://www.xiaohongshu.com/explore")
+                },
+                pathMatch = { it.contains("user/me") },
+                timeoutMs = 15_000L,
+                expectTag = "explore"
+            ) { result ->
+                val root = result.getOrNull()
+                if (root == null) {
+                    onDone(false, "timeout:" +
+                        (result.exceptionOrNull()?.message ?: "no-user/me"))
+                    return@awaitCapture
+                }
+                val data = root.optJSONObject("data")
+                val guest = when {
+                    data?.has("guest") == true -> data.optBoolean("guest")
+                    root.has("guest") -> root.optBoolean("guest")
+                    else -> null
+                }
+                when {
+                    guest == false -> {
+                        stage("登录验证通过 user/me guest=false")
+                        onDone(true, "guest=false")
+                    }
+                    guest == true -> {
+                        stage("登录验证失败 user/me guest=true 仍游客")
+                        onDone(false, "guest=true")
+                    }
+                    data?.has("red_id") == true &&
+                        data.has("user_id") -> {
+                        stage("登录验证通过 user/me 无guest字段带本人id")
+                        onDone(true, "guest-field-absent-with-id")
+                    }
+                    else -> onDone(false, "timeout:no-guest-field")
+                }
+            }
+        }
+    }
+
     // 等待一条官方响应：先查未消费缓冲，命中直接回；否则执行 trigger
     // （滚动/点频道/导航）等截获，超时报错带诊断。
     internal fun awaitCapture(
@@ -1639,6 +1710,11 @@ class RudaNativeApi(private val bridge: SignBridge) {
         firstFeedServed = false
         preloadStarted = false
         bridge.resetForLogin()
+    }
+
+    // 退闸门前验证：user/me guest=false 才放行（见 SignBridge）。
+    fun verifyLoginSession(onDone: (Boolean, String) -> Unit) {
+        bridge.verifyLoginSession(onDone)
     }
 
     // 全局预加载：打开后后台串行预劫持各页数据进缓存，进页秒出。
