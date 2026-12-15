@@ -134,6 +134,7 @@ import androidx.compose.ui.platform.ComposeView;
                    登录成功自动进发现流；网页登录仅作验证码/滑块兜底 */
                 private boolean loginGateActive;
                 private boolean loginGatePolling;
+                private boolean captchaConfirmPending;
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
@@ -671,8 +672,13 @@ import androidx.compose.ui.platform.ComposeView;
                         + "function agree(){var cs=document.querySelectorAll('input[type=checkbox]');"
                         + "for(var i=0;i<cs.length;i++){if(vis(cs[i])&&!cs[i].checked)cs[i].click();}}"
                         + "function pageText(){return document.body?document.body.innerText:'';}"
-                        + "function captcha(t){return t.indexOf('滑块')>=0||t.indexOf('安全验证')>=0"
-                        + "||t.indexOf('图形验证码')>=0||t.indexOf('拖动')>=0;}"
+                        + "function captcha(t){var els=document.querySelectorAll('div,span,p');"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];if(!vis(e))continue;"
+                        + "var r=e.getBoundingClientRect();if(r.width<40||r.height<10)continue;"
+                        + "var x=(e.textContent||'').trim();if(x.length>60)continue;"
+                        + "if(x.indexOf('滑块验证')>=0||x.indexOf('安全验证')>=0"
+                        + "||x.indexOf('图形验证码')>=0||x.indexOf('拖动滑块')>=0)return true;}"
+                        + "return false;}"
                         + "function switchTab(texts){var b=findBtn(texts);if(b)b.click();}";
 
                 private void nativeLoginSendCode(String phone) {
@@ -754,8 +760,20 @@ import androidx.compose.ui.platform.ComposeView;
                             JSONObject o = parseJsJson(value);
                             if (o == null) return;
                             if (o.optInt("captcha") == 1) {
-                                MainActivity.this.openWebLoginFallback("需要完成安全验证");
+                                // 二次确认：900ms 后仍检出才切网页，防瞬时 DOM 误判。
+                                if (!MainActivity.this.captchaConfirmPending) {
+                                    MainActivity.this.captchaConfirmPending = true;
+                                    MainActivity.this.webView.postDelayed(new Runnable() {
+                                        @Override public void run() {
+                                            MainActivity.this.probeLoginError();
+                                        }
+                                    }, 900L);
+                                } else {
+                                    MainActivity.this.captchaConfirmPending = false;
+                                    MainActivity.this.openWebLoginFallback("需要完成安全验证");
+                                }
                             } else if (o.has("msg")) {
+                                MainActivity.this.captchaConfirmPending = false;
                                 MainActivity.this.loginState.setBusy(false);
                                 MainActivity.this.loginState.setStatus("");
                                 MainActivity.this.loginState.setError(o.optString("msg"));
