@@ -1,0 +1,358 @@
+package com.ruda.app.nativefeed
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ruda.app.MainActivity
+import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+
+// 原生登录页状态：MainActivity 登录闸门驱动，JS 代填代点官方登录框的结果回写这里。
+class NativeLoginState {
+    var status by mutableStateOf("")
+    var error by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    var codeSentTick by mutableIntStateOf(0)
+    var qrBitmap by mutableStateOf<Bitmap?>(null)
+    var qrMode by mutableStateOf(false)
+
+    fun reset() {
+        status = ""
+        error = ""
+        busy = false
+        qrBitmap = null
+        qrMode = false
+    }
+}
+
+private val LoginRed = Color(0xFFFF2442)
+private val LoginBg = Color(0xFFF7F7F8)
+private val LoginCard = Color.White
+private val LoginField = Color(0xFFF5F5F6)
+private val LoginText = Color(0xFF1A1A1A)
+private val LoginSub = Color(0xFF8A8A8F)
+
+fun createNativeLoginComposeView(
+    activity: MainActivity,
+    state: NativeLoginState,
+    onSendCode: (String) -> Unit,
+    onLogin: (String, String) -> Unit,
+    onRequestQr: (Boolean) -> Unit,
+    onOpenWebLogin: () -> Unit
+): ComposeView {
+    val view = ComposeView(activity)
+    view.setContent {
+        MiuixTheme(colors = lightColorScheme()) {
+            NativeLoginScreen(state, onSendCode, onLogin, onRequestQr, onOpenWebLogin)
+        }
+    }
+    return view
+}
+
+@Composable
+private fun NativeLoginScreen(
+    state: NativeLoginState,
+    onSendCode: (String) -> Unit,
+    onLogin: (String, String) -> Unit,
+    onRequestQr: (Boolean) -> Unit,
+    onOpenWebLogin: () -> Unit
+) {
+    var phone by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var agreed by remember { mutableStateOf(false) }
+    var countdown by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(state.codeSentTick) {
+        if (state.codeSentTick > 0) {
+            countdown = 60
+            while (countdown > 0) {
+                delay(1000)
+                countdown--
+            }
+        }
+    }
+    // 扫码 tab：周期截获官方二维码（只截获展示，不重新生成），
+    // 官方侧扫码确认后 cookie 轮询自动进发现流。
+    LaunchedEffect(state.qrMode) {
+        if (state.qrMode) {
+            onRequestQr(false)
+            while (true) {
+                delay(3000)
+                onRequestQr(false)
+            }
+        }
+    }
+
+    val phoneOk = phone.length == 11 && phone.all { it.isDigit() }
+    val canLogin = phoneOk && code.length >= 4 && agreed && !state.busy
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LoginBg)
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(56.dp))
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(LoginRed),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("小红笺", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("登录后更精彩", color = LoginText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text("手机号验证码或扫码登录", color = LoginSub, fontSize = 13.sp)
+        Spacer(Modifier.height(28.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(LoginCard)
+                .padding(20.dp)
+        ) {
+            // 模式胶囊
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(LoginField)
+                    .padding(4.dp)
+            ) {
+                LoginTab("手机号登录", !state.qrMode, Modifier.weight(1f)) { state.qrMode = false }
+                LoginTab("扫码登录", state.qrMode, Modifier.weight(1f)) { state.qrMode = true }
+            }
+            Spacer(Modifier.height(20.dp))
+
+            if (!state.qrMode) {
+                LoginFieldBox {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("+86", color = LoginText, fontSize = 15.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.width(1.dp).height(18.dp).background(Color(0xFFE3E3E6)))
+                        Spacer(Modifier.width(10.dp))
+                        BasicTextField(
+                            value = phone,
+                            onValueChange = { v -> phone = v.filter { it.isDigit() }.take(11) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = LoginText, fontSize = 16.sp),
+                            cursorBrush = SolidColor(LoginRed),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (phone.isEmpty()) {
+                                    Text("请输入手机号", color = LoginSub, fontSize = 15.sp)
+                                }
+                                inner()
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                LoginFieldBox {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicTextField(
+                            value = code,
+                            onValueChange = { v -> code = v.filter { it.isDigit() }.take(8) },
+                            singleLine = true,
+                            textStyle = TextStyle(color = LoginText, fontSize = 16.sp),
+                            cursorBrush = SolidColor(LoginRed),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (code.isEmpty()) {
+                                    Text("请输入验证码", color = LoginSub, fontSize = 15.sp)
+                                }
+                                inner()
+                            }
+                        )
+                        val sendEnabled = phoneOk && agreed && countdown == 0 && !state.busy
+                        Text(
+                            text = if (countdown > 0) "${countdown}s 后重发" else "获取验证码",
+                            color = if (sendEnabled) LoginRed else LoginSub,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = sendEnabled) { onSendCode(phone) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { agreed = !agreed }
+                        .padding(vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(if (agreed) LoginRed else Color.Transparent)
+                            .border(1.dp, if (agreed) LoginRed else Color(0xFFC9C9CE), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (agreed) Text("✓", color = Color.White, fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "我已阅读并同意《用户协议》与《隐私政策》",
+                        color = LoginSub, fontSize = 12.sp
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(CircleShape)
+                        .background(if (canLogin) LoginRed else Color(0xFFFFC2CC))
+                        .clickable(enabled = canLogin) { onLogin(phone, code) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (state.busy) "登录中…" else "登录",
+                        color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(208.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(LoginField)
+                            .clickable { onRequestQr(true) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = state.qrBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "登录二维码",
+                                modifier = Modifier.size(192.dp)
+                            )
+                        } else {
+                            Text("二维码获取中…", color = LoginSub, fontSize = 14.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "用小红书 App 扫码登录，点二维码刷新",
+                        color = LoginSub, fontSize = 13.sp, textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            if (state.error.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(state.error, color = LoginRed, fontSize = 13.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth())
+            } else if (state.status.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text(state.status, color = LoginSub, fontSize = 13.sp, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth())
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "遇到问题？使用网页登录",
+            color = LoginSub, fontSize = 13.sp,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable { onOpenWebLogin() }
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+        Spacer(Modifier.height(32.dp))
+    }
+}
+
+@Composable
+private fun LoginTab(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color.White else Color.Transparent)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (selected) LoginText else LoginSub,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
+private fun LoginFieldBox(content: @Composable () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(CircleShape)
+            .background(LoginField)
+            .padding(horizontal = 18.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        content()
+    }
+}
