@@ -37,8 +37,12 @@
                 public static final String KEY_NATIVE_MODE = "native_mode_v1";
                 /* 原生层诊断行开关，默认关；长按发现标题切换 */
                 public static final String KEY_NATIVE_DEBUG = "native_debug_v1";
-                /* 日间/夜间手动开关，默认日间（浅色）；菜单切换并持久化 */
-                public static final String KEY_NIGHT_MODE = "night_mode_v1";
+                /* 日夜三档：0 跟随系统（默认）/ 1 日间 / 2 夜间；菜单点按循环并持久化。
+                   旧布尔 night_mode_v1 已弃用，升级后一律先跟随系统。 */
+                public static final String KEY_THEME_MODE = "theme_mode_v1";
+                public static final int THEME_FOLLOW_SYSTEM = 0;
+                public static final int THEME_LIGHT = 1;
+                public static final int THEME_DARK = 2;
                 /* 2.1.7：长按设置球打开什么。默认笔记工具，也可改成多账号 */
                 public static final String KEY_BALL_LONG_PRESS = "settings_ball_long_press_v1";
                 public static final int BALL_LONG_ACCOUNTS = 0;
@@ -117,13 +121,39 @@
                             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
                 }
 
-                /* 日间/夜间手动开关说了算，不再跟网页/系统主题走。 */
-                public static boolean isNightMode(Context context) {
-                    return preferences(context).getBoolean(KEY_NIGHT_MODE, false);
+                public static int getThemeMode(Context context) {
+                    int mode = preferences(context).getInt(KEY_THEME_MODE, THEME_FOLLOW_SYSTEM);
+                    return (mode < THEME_FOLLOW_SYSTEM || mode > THEME_DARK)
+                            ? THEME_FOLLOW_SYSTEM : mode;
                 }
 
-                public static void setNightMode(Context context, boolean z) {
-                    preferences(context).edit().putBoolean(KEY_NIGHT_MODE, z).apply();
+                public static void setThemeMode(Context context, int mode) {
+                    preferences(context).edit().putInt(KEY_THEME_MODE,
+                            (mode < THEME_FOLLOW_SYSTEM || mode > THEME_DARK)
+                                    ? THEME_FOLLOW_SYSTEM : mode).apply();
+                }
+
+                public static String themeModeName(int mode) {
+                    if (mode == THEME_LIGHT) {
+                        return "日间";
+                    }
+                    if (mode == THEME_DARK) {
+                        return "夜间";
+                    }
+                    return "跟随系统";
+                }
+
+                /* 当前实际深浅：跟随系统时读系统 uiMode（等价 Compose isSystemInDarkTheme），
+                   日间/夜间档固定。网页主题仍不覆盖。 */
+                public static boolean isNightMode(Context context) {
+                    int mode = getThemeMode(context);
+                    if (mode == THEME_DARK) {
+                        return true;
+                    }
+                    if (mode == THEME_LIGHT) {
+                        return false;
+                    }
+                    return isSystemNight(context);
                 }
 
                 public static int getBallLongPressAction(Context context) {

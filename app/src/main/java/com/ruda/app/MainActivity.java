@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.ComposeView;
             import android.content.DialogInterface;
             import android.content.Intent;
             import android.content.SharedPreferences;
+            import android.content.res.Configuration;
             import android.content.res.ColorStateList;
             import android.graphics.Bitmap;
             import android.graphics.Canvas;
@@ -373,8 +374,8 @@ import androidx.compose.ui.platform.ComposeView;
                     initAccounts();
 /* 203 */           configureWindow();
 /* 204 */           buildUi();
-                    /* 2.1.8：沿用 2.0.1 之前的做法——先按系统深浅色打个底，
-                       网页 onThemeChanged 回调随后把它改成网页正在用的深浅色。
+                    /* 2.1.8：沿用 2.0.1 之前的做法——按日夜三档（默认跟随系统）打底，
+                       跟随系统档读系统深浅，日间/夜间档固定。
                        设置页 / 下载页 / 升级弹窗都读当前主界面的 darkMode，跟着网页一起变。 */
                     applyTheme(AppSettings.isNightMode(this));
 /* 205 */           configureWebView();
@@ -385,6 +386,21 @@ import androidx.compose.ui.platform.ComposeView;
                     // 免责/EULA 页已去除：启动直进主界面
                     startWebExperience(bundle);
                     openFirstLaunchSettingsIfNeeded();
+                }
+
+                /* 系统深浅切换：manifest 已声明 uiMode 不重建 Activity，
+                   跟随系统档直接 applyTheme 变色，页面/登录态不丢。 */
+                @Override
+                public void onConfigurationChanged(Configuration newConfig) {
+                    super.onConfigurationChanged(newConfig);
+                    if (AppSettings.getThemeMode(this) == AppSettings.THEME_FOLLOW_SYSTEM) {
+                        boolean systemDark = (newConfig.uiMode
+                                & Configuration.UI_MODE_NIGHT_MASK)
+                                == Configuration.UI_MODE_NIGHT_YES;
+                        if (systemDark != this.darkMode) {
+                            applyTheme(systemDark);
+                        }
+                    }
                 }
 
                 /**
@@ -3461,7 +3477,7 @@ import androidx.compose.ui.platform.ComposeView;
                     if (host != null && !host.isFinishing()) {
                         return host.darkMode;
                     }
-                    return AppSettings.isSystemNight(context);
+                    return AppSettings.isNightMode(context);
                 }
 
                 /** 当前是不是停在某篇笔记上——工具面板要靠它读正文。 */
@@ -3489,10 +3505,11 @@ import androidx.compose.ui.platform.ComposeView;
 /* 898 */       public void openSettings() {
                     // 设置页已移除：只保留极简菜单（下载管理 + 诊断开关），原生模式恒开无开关。
                     final boolean diagOn = AppSettings.isNativeDebugEnabled(this);
-                    final boolean nightOn = AppSettings.isNightMode(this);
+                    final int themeMode = AppSettings.getThemeMode(this);
                     String[] items = new String[]{
                             "下载管理",
-                            "夜间模式：" + (nightOn ? "开（点按切日间）" : "关（点按切夜间）"),
+                            "日夜模式：" + AppSettings.themeModeName(themeMode)
+                                    + "（点按切换）",
                             "诊断行：" + (diagOn ? "开（点按关闭）" : "关（点按开启）")
                     };
                     new AlertDialog.Builder(this)
@@ -3506,12 +3523,13 @@ import androidx.compose.ui.platform.ComposeView;
                                         intent.putExtra("extra_dark_mode", MainActivity.this.darkMode);
                                         MainActivity.this.startActivity(intent);
                                     } else if (which == 1) {
-                                        boolean next = !nightOn;
-                                        AppSettings.setNightMode(
+                                        int next = (themeMode + 1) % 3;
+                                        AppSettings.setThemeMode(
                                                 MainActivity.this, next);
-                                        MainActivity.this.applyTheme(next);
+                                        MainActivity.this.applyTheme(
+                                                AppSettings.isNightMode(MainActivity.this));
                                         Toast.makeText(MainActivity.this,
-                                                next ? "已切夜间模式" : "已切日间模式",
+                                                "日夜模式：" + AppSettings.themeModeName(next),
                                                 Toast.LENGTH_SHORT).show();
                                     } else if (which == 2) {
                                         boolean next = !diagOn;
@@ -6825,7 +6843,7 @@ import androidx.compose.ui.platform.ComposeView;
 
                     @Override // java.lang.Runnable
 /* 4428 */          public void run() {
-                // 日夜由菜单手动开关说了算，网页主题变化不再覆盖。
+                // 日夜由三档设置说了算，网页主题变化不覆盖。
                 AppLog.i("Theme", "web theme ignored -> " + this.dark);
                     }
                 }

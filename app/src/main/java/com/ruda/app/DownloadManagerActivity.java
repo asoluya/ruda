@@ -22,11 +22,9 @@ public class DownloadManagerActivity extends ComponentActivity {
         super.onCreate(bundle);
         AppLog.init(getApplicationContext());
         AppLog.i("Download", "open download manager");
-        /* 2.1.8：和 2.0.1 之前一样，下载页跟着网页的深浅色走。
-           优先用主界面传来的网页主题，拿不到才退回 MainActivity.currentDarkMode。 */
-        this.darkMode = getIntent().hasExtra(EXTRA_DARK_MODE)
-                ? getIntent().getBooleanExtra(EXTRA_DARK_MODE, false)
-                : MainActivity.currentDarkMode(this);
+        /* 日夜三档实际深浅（默认跟随系统）；不用 Intent 快照，
+           系统切换重建本页时能拿到新值。 */
+        this.darkMode = AppSettings.isNightMode(this);
         this.pageBackground = this.darkMode ? Color.rgb(10, 10, 10) : -1;
         configureWindow();
         com.ruda.app.ui.DownloadScreenKt.setDownloadComposeContent(this, this.darkMode);
