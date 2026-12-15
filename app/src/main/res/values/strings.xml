@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+            <resources>
+                <string name="agreement_text">小红笺是一个第三方网页封装应用，通过 Android WebView 加载小红书网页。应用本身不提供内容、账号或交易服务，也不代表小红书官方。\n\n1. 登录、浏览、搜索、点赞、收藏、评论、发布等功能由对应网页提供，并受其服务条款、账号规则和地区限制约束。\n2. 本应用不会绕过官方登录、付费、权限或地区限制，也不保证所有网页功能永久可用。\n3. 本应用本身不收集、不上传你的账号密码；网页登录状态和 Cookie 保存在本机 WebView 中。\n4. 请勿利用本应用从事侵权、自动化爬取、恶意操作或其他违法活动。\n5. 网页改版、网络异常、账号风控等可能导致部分功能不可用；使用风险由你自行承担。\n6. 未成年人应在监护人同意和指导下使用。\n\n点击“同意并继续”表示你已阅读、理解并同意以上说明。如不同意，请退出并卸载本应用。</string>
+                <string name="agreement_title">使用说明与免责声明</string>
+                <string name="app_intro">小红笺是一个轻量的网页浏览封装工具，通过 Android WebView 打开小红书网页。应用本身不提供内容、账号或交易服务，也不代表小红书官方。我们希望减少干扰，让浏览回归纯粹。</string>
+                <string name="app_name">小红笺</string>
+                <string name="app_slogan">让浏览回归纯粹</string>
+                <string name="eula_title">小红笺用户许可协议（EULA）</string>
+                <string name="official_qq_group">1125776540</string>
+            </resources>
