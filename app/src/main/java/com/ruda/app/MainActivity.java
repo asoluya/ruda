@@ -133,6 +133,12 @@ import androidx.compose.ui.platform.ComposeView;
                 /* 首次/未登录：原生登录页盖住网页，底层代填代点官方登录框，
                    登录成功自动进发现流；网页登录仅作验证码/滑块兜底 */
                 private boolean loginGateActive;
+                /* 前台标志：切出去看短信/扫码期间，轮询与 JS 回调
+                   可能在后台继续跑或在回来瞬间集中交付，拿着
+                   后台期间的 DOM 快照与累积计数退闸门，就会
+                   回来落到发现页「获取中…」。退闸门判定与
+                   无框计数只认前台，回来清零重新判。 */
+                private boolean activityResumed;
                 private boolean loginGatePolling;
                 private boolean captchaConfirmPending;
                 private boolean loginUiSeen;
@@ -154,6 +160,12 @@ import androidx.compose.ui.platform.ComposeView;
                    看门狗推进/超时释放忙碌态，防按钮永久「登录中…」。 */
                 private int loginSendGen;
                 private int loginSubmitGen;
+                /* 本轮发码是否已代点过发码/下一步按钮及点击时刻：
+                   点过之后官方框切倒计时或验证码页、回调被导航吞掉
+                   都算已发，靠多信号+超时兜底确认，不再空转重试
+                   把「发送中…/正在打开登录框…」挂到短信都到了。 */
+                private boolean loginSendClicked;
+                private long loginSendClickedAt;
                 private android.widget.FrameLayout loginView;
                 private final com.ruda.app.nativefeed.NativeLoginState loginState =
                         new com.ruda.app.nativefeed.NativeLoginState();
@@ -677,6 +689,17 @@ import androidx.compose.ui.platform.ComposeView;
                      或连续 4 轮无框（已登录未验证指纹的补记路径）。 */
                 private boolean loginGateExitAllowed(boolean loginUi,
                         String url) {
+                    /* 后台绝不退闸门：切出去看验证码时回调交付的
+                       是过期 DOM，等回来前台重新判。 */
+                    if (!this.activityResumed) {
+                        return false;
+                    }
+                    /* 发码进行中（尚未确认已发、等填码标志未置位）
+                       也不退：官方框发码后切验证码页，登录 tab
+                       文案消失会被误判登录成功。提交中才允许退。 */
+                    if (this.loginState.getSending()) {
+                        return false;
+                    }
                     if (loginUi) {
                         this.loginQrNoUiPolls = 0;
                         return false;
@@ -716,6 +739,13 @@ import androidx.compose.ui.platform.ComposeView;
                                 MainActivity.this.loginGatePolling = false;
                                 return;
                             }
+                            /* 后台不判不计数：无框轮次若在切出去
+                               期间累积，回来瞬间就够阈值误退。 */
+                            if (!MainActivity.this.activityResumed) {
+                                MainActivity.this.webView
+                                        .postDelayed(this, 1500L);
+                                return;
+                            }
                             if (MainActivity.this.hasLoginCookie()) {
                                 MainActivity.this.verifyLoginGateExit(this);
                                 return;
@@ -745,6 +775,22 @@ import androidx.compose.ui.platform.ComposeView;
                                     if (!MainActivity.this.loginGateActive
                                             || MainActivity.this.isFinishing()) {
                                         MainActivity.this.loginGatePolling = false;
+                                        return;
+                                    }
+                                    /* JS 在前台发出、回调在后台才交付：
+                                       快照已过期，不计数不退闸门，
+                                       回前台后下一轮重新探。 */
+                                    if (!MainActivity.this.activityResumed) {
+                                        if (MainActivity.this.webView
+                                                != null) {
+                                            MainActivity.this.webView
+                                                    .postDelayed(poll,
+                                                            1500L);
+                                        } else {
+                                            MainActivity.this
+                                                    .loginGatePolling
+                                                    = false;
+                                        }
                                         return;
                                     }
                                     JSONObject o = MainActivity.this
@@ -913,6 +959,30 @@ import androidx.compose.ui.platform.ComposeView;
                         + "c.dispatchEvent(new Event('change',{bubbles:true}));}"
                         + "else c.click();}}"
                         + "function pageText(){return document.body?document.body.innerText:'';}"
+                        /* 发码成功多信号：官方按钮变倒计时文案
+                           （59秒后重新获取/重新获取(59)/59s）、重新获取
+                           被禁用、已发送提示。旧判定只认代点成功回调，
+                           回调被吞或框切形态后短信已到还显发送中。 */
+                        + "function codeSentSignal(){var els=document.querySelectorAll("
+                        + "'button,a,div,span,p,li,[role=button],input[type=button]');"
+                        + "for(var i=0;i<els.length;i++){var e=els[i];"
+                        + "if(!vis(e)||isAgreeLink(e))continue;"
+                        + "var t=norm(e.textContent||e.value||'');"
+                        + "if(!t||t.length>30)continue;"
+                        + "if(/验证码已发送|短信已发送|已发送至|发送成功/.test(t))return 1;"
+                        + "if(/\\d{1,3}秒/.test(t)&&/重新|获取|发送|后/.test(t))return 1;"
+                        + "if(/^\\d{1,3}s$/i.test(t))return 1;"
+                        + "if(/\\d{1,3}s/i.test(t)&&/重新获取|重新发送/.test(t))return 1;"
+                        + "if(/\\d/.test(t)&&/重新获取|重新发送/.test(t))return 1;"
+                        + "if(/重新获取|重新发送/.test(t)&&btnDisabled(e))return 1;}"
+                        + "return 0;}"
+                        /* 发码类错误文案（不含验证码错误等提交类，
+                           防上一轮残留文案误杀本轮发码）。 */
+                        + "function sendErrorText(){var t=pageText();"
+                        + "var errs=['发送频繁','操作频繁','手机号格式','发送失败',"
+                        + "'账号异常','网络异常'];"
+                        + "for(var i=0;i<errs.length;i++){if(t.indexOf(errs[i])>=0)"
+                        + "return errs[i];}return '';}"
                         /* 滑块判定须在视口内：官方页预载的验证节点常在屏外/
                            折叠区，旧判定只看尺寸与 computed style 会误判，
                            概率性自动切网页登录。 */
@@ -961,6 +1031,8 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginCodeAwaiting = true;
                     this.loginSubmitPending = false;
                     this.loginGateNoUiPolls = 0;
+                    this.loginSendClicked = false;
+                    this.loginSendClickedAt = 0L;
                     this.loginState.setSending(true);
                     this.loginState.setError("");
                     this.loginState.setStatus("正在获取验证码…");
@@ -973,10 +1045,16 @@ import androidx.compose.ui.platform.ComposeView;
                                     || !MainActivity.this.loginState
                                             .getSending()) return;
                             MainActivity.this.loginSendGen++;
-                            MainActivity.this.loginState.setSending(false);
-                            MainActivity.this.loginState.setStatus("");
-                            MainActivity.this.loginState.setError(
-                                    "获取验证码超时，若已收到短信可直接填码登录");
+                            if (MainActivity.this.loginSendClicked) {
+                                /* 已代点且全程无错误文案：按已发处理，
+                                   起倒计时，不再报超时。 */
+                                MainActivity.this.confirmCodeSent();
+                            } else {
+                                MainActivity.this.loginState.setSending(false);
+                                MainActivity.this.loginState.setStatus("");
+                                MainActivity.this.loginState.setError(
+                                        "获取验证码超时，若已收到短信可直接填码登录");
+                            }
                         }
                     }, 25000L);
                     nativeLoginSendCodeAttempt(phone, 0, gen);
@@ -1009,21 +1087,40 @@ import androidx.compose.ui.platform.ComposeView;
                                                 phone, attempt + 1, gen);
                             } else {
                                 MainActivity.this.loginSendGen++;
-                                MainActivity.this.loginState
-                                        .setSending(false);
-                                MainActivity.this.loginState
-                                        .setStatus("");
-                                MainActivity.this.loginState.setError(
-                                        "获取验证码超时，若已收到短信可直接填码登录");
+                                if (MainActivity.this.loginSendClicked) {
+                                    MainActivity.this.confirmCodeSent();
+                                } else {
+                                    MainActivity.this.loginState
+                                            .setSending(false);
+                                    MainActivity.this.loginState
+                                            .setStatus("");
+                                    MainActivity.this.loginState.setError(
+                                            "获取验证码超时，若已收到短信可直接填码登录");
+                                }
                             }
                         }
                     }, 3500L);
                     String js = "(function(){try{" + LOGIN_JS_HELPERS
+                            + "var attemptNo=" + attempt + ";"
+                            + "var wasClicked="
+                            + (this.loginSendClicked ? 1 : 0) + ";"
                             + "var t=pageText();if(captcha(t))return JSON.stringify({ok:0,captcha:1});"
+                            /* 先探成功信号：上一轮已点发码、回调被吞时，
+                               官方框已是倒计时文案，直接确认已发，
+                               不再重复找按钮空转。 */
+                            + "if(attemptNo>0&&codeSentSignal())"
+                            + "return JSON.stringify({ok:1,sent:1});"
+                            + "if(wasClicked){var se=sendErrorText();"
+                            + "if(se)return JSON.stringify({ok:0,msg:se});}"
                             + "var cin=findCodeInput();"
                             + "if(!cin)switchTab(['手机号登录','手机登录','验证码登录',"
                             + "'短信登录','短信验证码登录']);"
                             + "var inp=findPhoneInput();"
+                            /* 两步流切到验证码页（只有验证码框、无手机号
+                               框）即上一步已触发发码，按已发确认，
+                               不再当 noBox 显「正在打开登录框…」。 */
+                            + "if(cin&&!inp&&(wasClicked||attemptNo>0))"
+                            + "return JSON.stringify({ok:1,sent:1});"
                             + "if(!inp){var summoned=summonLogin();"
                             + "return JSON.stringify({ok:0,retry:1,noBox:1,"
                             + "summoned:summoned?1:0,"
@@ -1035,14 +1132,19 @@ import androidx.compose.ui.platform.ComposeView;
                             + "var btn=(cin?findBtn(texts,ancestor(cin,6)):null)"
                             + "||findBtn(texts,ancestor(inp,8))"
                             + "||findBtn(texts.slice(0,6));"
+                            /* 点过之后按钮被禁用（倒计时中官方常禁用
+                               且文案未必带数字）：按已发确认。 */
+                            + "if(btn&&btnDisabled(btn)&&wasClicked)"
+                            + "return JSON.stringify({ok:1,sent:1});"
                             + "if(btn&&btnDisabled(btn))return JSON.stringify({ok:0,retry:1,"
                             + "msg:'发送太频繁，稍后再试'});"
-                            + "if(btn){clickEl(btn);return JSON.stringify({ok:1});}"
+                            + "if(btn){clickEl(btn);"
+                            + "return JSON.stringify({ok:1,clicked:1});}"
                             + "if(!cin){var next=findBtn(['下一步','继续','登录/注册',"
                             + "'立即登录','登录'],ancestor(inp,8))"
                             + "||findBtn(['下一步','继续']);"
                             + "if(next&&!btnDisabled(next)){clickEl(next);"
-                            + "return JSON.stringify({ok:0,retry:1,"
+                            + "return JSON.stringify({ok:0,retry:1,clicked:1,"
                             + "msg:'未找到获取验证码按钮'});}}"
                             + "return JSON.stringify({ok:0,retry:1,"
                             + "msg:'未找到获取验证码按钮'});"
@@ -1056,11 +1158,33 @@ import androidx.compose.ui.platform.ComposeView;
                                             .loginSendGen) return;
                             answered[0] = true;
                             JSONObject o = parseJsJson(value);
+                            if (o != null && o.optInt("clicked") == 1
+                                    && !MainActivity.this.loginSendClicked) {
+                                MainActivity.this.loginSendClicked = true;
+                                MainActivity.this.loginSendClickedAt =
+                                        System.currentTimeMillis();
+                            }
+                            /* 超时兜底：已代点超 7 秒、历轮探测无错误
+                               文案（有错误会走非 retry 分支），按已发
+                               确认起倒计时，不等 25 秒看门狗报错。 */
+                            if (o != null && o.optInt("retry") == 1
+                                    && MainActivity.this.loginSendClicked
+                                    && System.currentTimeMillis()
+                                            - MainActivity.this
+                                                    .loginSendClickedAt
+                                            > 7000L) {
+                                MainActivity.this.loginSendGen++;
+                                MainActivity.this.confirmCodeSent();
+                                return;
+                            }
                             if (o != null && o.optInt("retry") == 1
                                     && attempt < 11
                                     && MainActivity.this.webView != null
                                     && MainActivity.this.loginGateActive) {
-                                if (o.optInt("noBox") == 1) {
+                                if (MainActivity.this.loginSendClicked) {
+                                    MainActivity.this.loginState
+                                            .setStatus("正在确认发送…");
+                                } else if (o.optInt("noBox") == 1) {
                                     MainActivity.this.loginState
                                             .setStatus("正在打开登录框…");
                                     String url = MainActivity.this.webView
@@ -1089,6 +1213,10 @@ import androidx.compose.ui.platform.ComposeView;
                             }
                             if (o != null && o.optInt("retry") == 1) {
                                 MainActivity.this.loginSendGen++;
+                                if (MainActivity.this.loginSendClicked) {
+                                    MainActivity.this.confirmCodeSent();
+                                    return;
+                                }
                                 MainActivity.this.loginState.setSending(false);
                                 MainActivity.this.loginState.setStatus("");
                                 String msg = o.optString("msg",
@@ -1299,6 +1427,13 @@ import androidx.compose.ui.platform.ComposeView;
                     this.webView.evaluateJavascript(js, new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
+                            /* 后台交付的过期快照不退闸门、不清
+                               等待标志、不切网页兜底；回前台后
+                               轮询会重新判。 */
+                            if (!MainActivity.this.activityResumed
+                                    || !MainActivity.this.loginGateActive) {
+                                return;
+                            }
                             JSONObject o = parseJsJson(value);
                             if (o == null) return;
                             if (o.optInt("loginUi") == 1) {
@@ -1344,6 +1479,22 @@ import androidx.compose.ui.platform.ComposeView;
                     });
                 }
 
+                /* 发码成功确认（代点成功/倒计时信号/超时兜底共用）：
+                   清发送中、起原生 60 秒倒计时、状态改已发送；
+                   等填码标志保持，闸门不退。延迟探一次滑块/错误。 */
+                private void confirmCodeSent() {
+                    this.loginCodeAwaiting = true;
+                    this.loginState.markCodeSent();
+                    if (this.webView != null) {
+                        this.webView.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                MainActivity.this.probeLoginError();
+                            }
+                        }, 1200L);
+                    }
+                }
+
                 private void handleLoginJsResult(String value, boolean isSendCode) {
                     this.loginState.setSubmitting(false);
                     this.loginState.setSending(false);
@@ -1362,18 +1513,7 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                     if (o.optInt("ok") == 1) {
                         if (isSendCode) {
-                            this.loginState.setCodeSentTick(
-                                    this.loginState.getCodeSentTick() + 1);
-                            this.loginState.setStatus("验证码已发送");
-                            // 发码也可能触发滑块，延迟探一次。
-                            if (this.webView != null) {
-                                this.webView.postDelayed(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        MainActivity.this.probeLoginError();
-                                    }
-                                }, 1200L);
-                            }
+                            confirmCodeSent();
                         }
                         // 登录点击成功与否由 cookie 轮询 + probeLoginError 判定。
                     } else {
@@ -1520,8 +1660,10 @@ import androidx.compose.ui.platform.ComposeView;
                    框已在则停，不在就点「登录」入口，间隔 700ms 最多
                    10 次；防并发叠加。 */
                 private void ensureLoginUiAttempt(final int attempt) {
+                    /* 后台停唤起链（不代点官方页），回前台由
+                       onResume 重新 ensure。 */
                     if (this.webView == null || !this.loginGateActive
-                            || attempt > 10) {
+                            || !this.activityResumed || attempt > 10) {
                         this.loginUiEnsuring = false;
                         return;
                     }
@@ -1572,7 +1714,10 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 private void scheduleClipboardLinkCheck() {
+                    /* 闸门期不查剪贴板：切回来看验证码时不该在
+                       登录页上弹笔记链接卡片。 */
                     if (this.clipboardLinkCheckScheduled || this.webView == null
+                            || this.loginGateActive
                             || !hasAcceptedAgreement()
                             || this.agreementDialog != null || isFinishing()) {
                         return;
@@ -6697,6 +6842,9 @@ import androidx.compose.ui.platform.ComposeView;
 
                 @Override // android.app.Activity
 /* 5396 */      protected void onPause() {
+                    /* 先落前台标志：之后交付的轮询/JS 回调一律
+                       不退闸门、不计数（切出去看短信防误退）。 */
+                    this.activityResumed = false;
 /* 5397 */          if (this.webView != null) {
 /* 5398 */              this.webView.onPause();
                     }
@@ -6769,6 +6917,24 @@ import androidx.compose.ui.platform.ComposeView;
                 @Override // android.app.Activity
 /* 5405 */      protected void onResume() {
 /* 5406 */          super.onResume();
+                    this.activityResumed = true;
+                    /* 闸门期切回来（看完短信/扫完码）：不重判
+                       登录、不退闸门，无框计数清零从前台重新
+                       累积；等填码/等扫码/发码提交中保持登录
+                       页与输入状态原样，只续轮询。真登录成功
+                       （提交后或扫码确认）由前台轮询正常退出，
+                       最多晚两轮。 */
+                    if (this.loginGateActive) {
+                        this.loginGateNoUiPolls = 0;
+                        this.loginQrNoUiPolls = 0;
+                        startLoginGatePoll();
+                        if (!this.loginCodeAwaiting
+                                && !this.loginQrAwaiting
+                                && !this.loginState.getBusy()
+                                && !this.webLoginFallback) {
+                            ensureLoginUi();
+                        }
+                    }
 /* 5407 */          loadFloatingBallSettings();
                     /* 2.1.4：从设置页回来时按最新开关/颜色重挂护眼色膜 */
                     EyeCareOverlay.refresh(this);
@@ -6777,7 +6943,15 @@ import androidx.compose.ui.platform.ComposeView;
                     applyBottomBarConfig();
                     /* 2.0.16：设置页切了账号，回到主界面时执行 Cookie 切换并重载 */
                     String accountNow = AccountStore.getCurrentId(this);
-                    if (accountNow != null && !accountNow.isEmpty()
+                    /* 登录进行中（等填码/等扫码/发码提交）切回来
+                       不执行切号重载，保住登录页与官方框状态；
+                       登录完成或退出闸门后下次 onResume 再切。 */
+                    boolean loginInProgress = this.loginGateActive
+                            && (this.loginCodeAwaiting
+                            || this.loginQrAwaiting
+                            || this.loginState.getBusy());
+                    if (!loginInProgress && accountNow != null
+                            && !accountNow.isEmpty()
                             && !accountNow.equals(this.appliedAccountId)) {
                         switchAccountNow(accountNow);
                     }
