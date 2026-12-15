@@ -692,11 +692,11 @@ internal fun MessagesScreen(
         Column(
             modifier = Modifier.align(Alignment.TopCenter).zIndex(1f).fillMaxWidth()
         ) {
-            ScreenHeader(state, backdrop, "消息", onRefresh = { load(kind) })
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
                     .liquidGlass(backdrop, RoundedCornerShape(22.dp), surfaceAlpha = 0.45f)
                     .padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -748,7 +748,7 @@ internal fun MessagesScreen(
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(
-                        start = 14.dp, end = 14.dp, top = 128.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), bottom = 96.dp
+                        start = 14.dp, end = 14.dp, top = 64.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), bottom = 96.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
@@ -1030,12 +1030,15 @@ internal fun ProfileScreen(
         Box(
             modifier = Modifier.align(Alignment.TopCenter).zIndex(1f).fillMaxWidth()
         ) {
-            ScreenHeader(
-                state, backdrop,
-                title = if (userId.isBlank()) "我的主页" else "主页",
-                onBack = if (userId.isBlank()) null else onBack,
-                onRefresh = { load(tab, refresh = true) }
-            )
+            // 本人「我」页不挂标题胶囊条（用户定去掉）；他人主页保留返回条。
+            if (userId.isNotBlank()) {
+                ScreenHeader(
+                    state, backdrop,
+                    title = "主页",
+                    onBack = onBack,
+                    onRefresh = { load(tab, refresh = true) }
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -1048,7 +1051,10 @@ internal fun ProfileScreen(
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(
-                        start = 14.dp, end = 14.dp, top = 76.dp + WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), bottom = 96.dp
+                        start = 14.dp, end = 14.dp,
+                        top = (if (userId.isBlank()) 12.dp else 76.dp) +
+                            WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+                        bottom = 96.dp
                     ),
                     modifier = Modifier.fillMaxSize()
                 ) {

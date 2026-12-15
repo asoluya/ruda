@@ -2,8 +2,12 @@ package com.ruda.app.nativefeed
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.webkit.ValueCallback
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
@@ -780,6 +784,23 @@ class SignBridge(context: Context) {
                 stage("定位授权放行 origin=" + origin)
                 callback?.invoke(origin, true, false)
             }
+
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?
+            ): Boolean {
+                val uris = pendingPublishUris
+                if (uris != null && uris.isNotEmpty()) {
+                    pendingPublishUris = null
+                    publishChooserUsed = true
+                    stage("发布文件选择已喂图 " + uris.size + " 张")
+                    callback?.onReceiveValue(uris)
+                    return true
+                }
+                callback?.onReceiveValue(null)
+                return true
+            }
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -789,7 +810,8 @@ class SignBridge(context: Context) {
                 webView, HOOK_JS,
                 setOf(
                     "https://www.xiaohongshu.com",
-                    "https://mall.xiaohongshu.com"
+                    "https://mall.xiaohongshu.com",
+                    "https://creator.xiaohongshu.com"
                 )
             )
         }
@@ -809,6 +831,31 @@ class SignBridge(context: Context) {
             }
         }
         stage("桥已就绪 route=hijack 等原生层显示后加载 explore")
+    }
+
+    // 原生发布预选图片：创作中心页触发文件选择时直接喂给官方页，
+    // 不弹系统选择器（原生页已选好图，官方自己上传）。
+    @Volatile var pendingPublishUris: Array<Uri>? = null
+    @Volatile var publishChooserUsed: Boolean = false
+
+    // 真实坐标触摸注入桥 WebView（CSS 坐标按 innerWidth 换算，
+    // 同登录 mode0）：JS click 触发不了文件选择/发布时兜底。
+    fun injectTap(cssX: Double, cssY: Double, innerWidth: Double) {
+        main.post {
+            if (destroyed || innerWidth <= 0 || webView.width <= 0) return@post
+            val fx = (cssX * webView.width / innerWidth).toFloat()
+            val fy = (cssY * webView.width / innerWidth).toFloat()
+            val down = SystemClock.uptimeMillis()
+            val d = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, fx, fy, 0)
+            val u = MotionEvent.obtain(down, down + 80L, MotionEvent.ACTION_UP, fx, fy, 0)
+            try {
+                webView.dispatchTouchEvent(d)
+                webView.dispatchTouchEvent(u)
+            } finally {
+                d.recycle(); u.recycle()
+            }
+            stage("桥触摸注入 x=" + fx.toInt() + " y=" + fy.toInt())
+        }
     }
 
     // 原生层首次显示（已登录直进）才真正加载官方页：此前加载的
@@ -4399,6 +4446,333 @@ class RudaNativeApi(private val bridge: SignBridge) {
     fun setCollected(note: RudaNote, collected: Boolean, onDone: (Result<Boolean>) -> Unit) {
         markUserCall()
         clickOfficial(note, "collect", collected, onDone = onDone)
+    }
+
+    private var publishing = false
+
+    // 原生发布：原生页选图/填标题正文话题，发布时桥页进官方创作
+    // 中心代点「上传图文」→文件选择拦截喂预选图（官方自己上传）
+    // →代填标题/正文（含 #话题）→代点发布，截获发布接口或页面
+    // 成功文案确认。任一步找不到入口明确报错带阶段，不假装成功。
+    fun publishNote(
+        uris: List<Uri>,
+        title: String,
+        content: String,
+        topics: List<String>,
+        onStage: (String) -> Unit,
+        onDone: (Result<String>) -> Unit
+    ) {
+        markUserCall()
+        if (publishing) {
+            onDone(Result.failure(NativeApiException(
+                NativeErrorKind.API, "busy", "上一条还在发布")))
+            return
+        }
+        if (uris.isEmpty()) {
+            onDone(Result.failure(NativeApiException(
+                NativeErrorKind.API, "empty", "先选图片")))
+            return
+        }
+        publishing = true
+        val handler = Handler(Looper.getMainLooper())
+        val startedAt = System.currentTimeMillis()
+        var done = false
+        var tapSentFor = ""
+        fun finish(result: Result<String>) {
+            if (done) return
+            done = true
+            publishing = false
+            bridge.pendingPublishUris = null
+            bridge.cancelCapture("publish")
+            onDone(result)
+        }
+        fun fail(msg: String) = finish(Result.failure(
+            NativeApiException(NativeErrorKind.API, "publish", msg)))
+        // 发布接口截获：creator 域 note 发布接口路径形态多变，
+        // 认 publish/create 且正文带标题片段，成功码由 parseResponse 判。
+        bridge.awaitCapture(
+            path = "publish",
+            match = { cap ->
+                cap.at >= startedAt - 500L &&
+                    (title.isBlank() || cap.reqBody.contains(title.take(8)) ||
+                        cap.text.contains("note_id") || cap.text.contains("noteId"))
+            },
+            retrigger = false,
+            trigger = {},
+            pathMatch = { path ->
+                (path.contains("publish") || path.contains("note/create") ||
+                    path.contains("note/post")) &&
+                    !path.contains("config") && !path.contains("draft/list")
+            },
+            timeoutMs = 240_000L,
+            expectTag = "publish"
+        ) { result ->
+            if (done) return@awaitCapture
+            result.onSuccess {
+                onStage("发布成功")
+                finish(Result.success("发布成功"))
+            }
+            // 截获失败不直接判死：页面成功文案轮询兜底，超时由
+            // 总看门狗收尾。
+        }
+        bridge.pendingPublishUris = uris.toTypedArray()
+        bridge.publishChooserUsed = false
+        onStage("打开创作中心…")
+        bridge.freshNavigate(
+            "https://creator.xiaohongshu.com/publish/publish?source=official",
+            "publish"
+        )
+        handler.postDelayed({
+            if (!done) bridge.evalJs(publishJs(title, content, topics))
+        }, 2_800L)
+        fun poll() {
+            if (done) return
+            if (System.currentTimeMillis() - startedAt > 240_000L) {
+                fail("发布超时，官方页状态未确认（可能已发出，去主页核对）")
+                return
+            }
+            bridge.evalJs("window.__rudaPublishState||''") { state ->
+                if (done) return@evalJs
+                when {
+                    state.startsWith("fail:") -> fail(
+                        state.removePrefix("fail:").ifBlank { "发布失败" })
+                    state == "done" -> {
+                        onStage("发布成功")
+                        finish(Result.success("发布成功"))
+                    }
+                    state.startsWith("tap:") -> {
+                        // JS click 没触发文件选择/发布钮，真实触摸注入
+                        // 中心坐标（每目标只注入一次，防重复点发布）。
+                        if (tapSentFor != state) {
+                            tapSentFor = state
+                            val parts = state.removePrefix("tap:")
+                                .split(",").mapNotNull { it.toDoubleOrNull() }
+                            if (parts.size == 3) {
+                                bridge.injectTap(parts[0], parts[1], parts[2])
+                            }
+                        }
+                        handler.postDelayed({ poll() }, 1_200L)
+                    }
+                    state.isNotBlank() -> {
+                        onStage(state)
+                        handler.postDelayed({ poll() }, 1_200L)
+                    }
+                    else -> handler.postDelayed({ poll() }, 1_200L)
+                }
+            }
+        }
+        handler.postDelayed({ poll() }, 3_500L)
+    }
+
+    // 页内发布状态机：切上传图文→点上传区（文件选择被桥拦截喂图）
+    // →等上传完成（标题框出现）→填标题/正文+话题→点发布→等成功
+    // 文案或跳转。状态写 window.__rudaPublishState，Kotlin 轮询；
+    // 需要真实触摸时写 tap:cx,cy,iw 交 Kotlin 注入。
+    private fun publishJs(
+        title: String, content: String, topics: List<String>
+    ): String {
+        val body = buildString {
+            append(content.trim())
+            topics.map { it.trim().trimStart('#') }
+                .filter { it.isNotBlank() }
+                .forEach { append(" #").append(it) }
+        }
+        return """
+(function(){
+  var title=${JSONObject.quote(title.trim())};
+  var body=${JSONObject.quote(body)};
+  window.__rudaPublishState='打开创作中心…';
+  var t0=Date.now(), clickedUpload=0, filled=false, clickedPublish=0;
+  function setState(s){
+    window.__rudaPublishState=s;
+    try{RudaSignBridge.onStage('发布 '+s);}catch(e){}
+  }
+  function visible(el){
+    if(!el) return false;
+    var r=el.getBoundingClientRect();
+    if(r.width<=0||r.height<=0) return false;
+    var st=getComputedStyle(el);
+    return st.display!=='none'&&st.visibility!=='hidden';
+  }
+  function textOf(el){return (el.textContent||'').replace(/\s+/g,'').trim();}
+  function tap(el){
+    try{el.scrollIntoView({block:'center'});}catch(e){}
+    ['pointerdown','mousedown','pointerup','mouseup'].forEach(function(t){
+      try{el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}));}catch(e){}
+    });
+    el.click();
+  }
+  function findByText(labels,maxW,preferBottom){
+    var els=document.querySelectorAll('div,span,button,a,li');
+    var best=null,bestScore=1e18;
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(labels.indexOf(textOf(el))<0||!visible(el)) continue;
+      var r=el.getBoundingClientRect();
+      if(maxW&&r.width>maxW) continue;
+      // 发布钮优先真 button 且靠页面下部，防误点侧栏「发布笔记」。
+      var score=r.width*r.height;
+      if(preferBottom){
+        if(el.tagName==='BUTTON') score-=1e9;
+        score-=r.top*1000;
+      }
+      if(score<bestScore){bestScore=score;best=el;}
+    }
+    return best;
+  }
+  function fileInput(){
+    var inputs=document.querySelectorAll('input[type="file"]');
+    for(var i=0;i<inputs.length;i++){
+      var acc=(inputs[i].getAttribute('accept')||'').toLowerCase();
+      if(!acc||acc.indexOf('image')>=0||acc.indexOf('.jpg')>=0||
+         acc.indexOf('.png')>=0) return inputs[i];
+    }
+    return inputs.length?inputs[0]:null;
+  }
+  function titleInput(){
+    var els=document.querySelectorAll('input[type="text"],input:not([type])');
+    for(var i=0;i<els.length;i++){
+      var ph=els[i].getAttribute('placeholder')||'';
+      if(ph.indexOf('标题')>=0&&visible(els[i])) return els[i];
+    }
+    return null;
+  }
+  function bodyInput(){
+    var els=document.querySelectorAll(
+      'textarea,[contenteditable="true"],[contenteditable=""]');
+    var best=null,bestArea=0;
+    for(var i=0;i<els.length;i++){
+      if(!visible(els[i])) continue;
+      var ph=(els[i].getAttribute('placeholder')||'')+
+        (els[i].getAttribute('data-placeholder')||'');
+      var r=els[i].getBoundingClientRect();
+      var area=r.width*r.height;
+      if((ph.indexOf('正文')>=0||ph.indexOf('描述')>=0||
+          ph.indexOf('分享')>=0)&&area>bestArea){bestArea=area;best=els[i];}
+    }
+    if(best) return best;
+    for(var j=0;j<els.length;j++){
+      if(!visible(els[j])) continue;
+      var r2=els[j].getBoundingClientRect();
+      var a2=r2.width*r2.height;
+      if(a2>bestArea){bestArea=a2;best=els[j];}
+    }
+    return best;
+  }
+  function setVal(el,text){
+    el.focus();
+    if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){
+      var proto=el.tagName==='TEXTAREA'?
+        window.HTMLTextAreaElement.prototype:
+        window.HTMLInputElement.prototype;
+      var setter=Object.getOwnPropertyDescriptor(proto,'value');
+      if(setter&&setter.set) setter.set.call(el,text); else el.value=text;
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+    }else{
+      document.execCommand('selectAll',false,null);
+      document.execCommand('insertText',false,text);
+    }
+  }
+  function uploaded(){
+    if(titleInput()) return true;
+    var imgs=document.querySelectorAll('img');
+    var n=0;
+    for(var i=0;i<imgs.length;i++){
+      var src=imgs[i].currentSrc||imgs[i].src||'';
+      if(/blob:|ros\.|xhscdn/.test(src)&&visible(imgs[i])) n++;
+    }
+    return n>0&&!!bodyInput();
+  }
+  function step(){
+    var now=Date.now();
+    var pageText=document.body?document.body.innerText:'';
+    if(/发布成功|笔记发布成功/.test(pageText)||
+       /publish\/success|note-manager|notes-manager/.test(location.href)){
+      setState('done'); return;
+    }
+    if(!filled){
+      var tab=findByText(['上传图文','图文笔记','发布图文'],320);
+      var input=fileInput();
+      if(tab&&!input){ tap(tab); setState('切换图文…');
+        setTimeout(step,1200); return; }
+      if(!uploaded()){
+        if(now-t0>150000){ setState('fail:上传超时，官方页没等到图片就绪'); return; }
+        if(input&&now-clickedUpload>5000){
+          clickedUpload=now;
+          setState('上传图片中…');
+          var zone=input.parentElement;
+          for(var up=0;up<4&&zone;up++){
+            var zr=zone.getBoundingClientRect();
+            if(zr.width>80&&zr.height>40) break;
+            zone=zone.parentElement;
+          }
+          try{input.click();}catch(e){}
+          if(zone&&visible(zone)){
+            var r=zone.getBoundingClientRect();
+            setTimeout(function(){
+              if(!uploaded()&&window.__rudaPublishState==='上传图片中…'){
+                setState('tap:'+(r.left+r.width/2)+','+
+                  (r.top+r.height/2)+','+window.innerWidth);
+              }
+            },3500);
+          }
+        }else if(!input&&now-t0>30000){
+          setState('fail:官方创作中心没找到上传入口（可能未登录或页面改版）');
+          return;
+        }else if(String(window.__rudaPublishState).indexOf('tap:')!==0){
+          setState(clickedUpload?'上传图片中…':'打开创作中心…');
+        }
+        setTimeout(step,1500); return;
+      }
+      var ti=titleInput(), bi=bodyInput();
+      if(!ti&&!bi){
+        if(now-t0>150000){ setState('fail:上传后没找到标题/正文输入框'); return; }
+        setState('上传图片中…'); setTimeout(step,1500); return;
+      }
+      if(ti&&title) setVal(ti,title);
+      if(bi&&body){
+        setVal(bi,body);
+        // 话题联想下拉可能盖住发布钮，Esc 收起。
+        bi.dispatchEvent(new KeyboardEvent('keydown',
+          {key:'Escape',bubbles:true}));
+      }
+      filled=true;
+      setState('已填标题正文，准备发布…');
+      setTimeout(step,1600); return;
+    }
+    if(now-t0>210000){
+      setState('fail:点了发布但未确认成功（去主页核对是否已发出）');
+      return;
+    }
+    if(now-clickedPublish>6000){
+      var btn=findByText(['发布','发布笔记'],260,true);
+      if(!btn){
+        if(now-t0>180000){ setState('fail:没找到发布按钮'); return; }
+        setTimeout(step,1500); return;
+      }
+      var cls=String(btn.className||'')+
+        String(btn.parentElement?btn.parentElement.className:'');
+      if(/disabled/.test(cls)||btn.disabled){
+        setState('等待图片上传完成…');
+        setTimeout(step,2000); return;
+      }
+      clickedPublish=now;
+      setState('发布中…');
+      tap(btn);
+      var r2=btn.getBoundingClientRect();
+      setTimeout(function(){
+        if(window.__rudaPublishState==='发布中…'){
+          setState('tap:'+(r2.left+r2.width/2)+','+
+            (r2.top+r2.height/2)+','+window.innerWidth);
+        }
+      },4000);
+    }
+    setTimeout(step,1500);
+  }
+  step();
+})()
+"""
     }
 
     private var lastCommentAt = 0L

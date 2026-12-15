@@ -353,6 +353,10 @@ private fun NativeRoot(
                 userId = if (state.route == "ME") "" else state.profileUserId,
                 onOpenNote = { detailNote = it },
                 onBack = { state.route = "HOME" })
+        } else if (note == null && state.route == "PUBLISH") {
+            PublishScreen(activity, state, api, bridge, backdrop,
+                onBack = { state.route = "HOME" },
+                onPublished = { state.route = "ME" })
         } else if (note == null && state.route == "SCAN") {
             ScanScreen(activity, state, backdrop, onBack = { state.route = "HOME" })
         } else if (note == null) {
@@ -381,8 +385,8 @@ private fun NativeRoot(
                 onDownload = onDownload
             )
         }
-        // 详情页隐藏底栏（只留点赞收藏操作条），返回列表自动恢复。
-        if (detailNote == null) {
+        // 详情/发布页隐藏底栏，返回列表自动恢复。
+        if (detailNote == null && state.route != "PUBLISH") {
             NativeGlassBottomBar(
                 activity = activity,
                 state = state,
@@ -586,10 +590,10 @@ private fun FeedScreen(
             }
         }
     }
-    // 发现页无频道排顶栏更矮，内容上移不留白；关注/同城有副标题行保持原高。
+    // 三 tab 顶栏同高（关注/附近副标题行已去除，不再压内容），内容顶距统一。
     // 沉浸式：内容延伸到状态栏下，顶栏与内容顶部另加状态栏安全距。
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val contentTopPadding = (if (feedTab == "发现") 62.dp else 72.dp) + statusTopPadding
+    val contentTopPadding = 62.dp + statusTopPadding
     // 接近底部自动续翻。
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -649,7 +653,7 @@ private fun FeedScreen(
                                         if (label == "同城" && !activity.ensureLocationPermission()) {
                                             Toast.makeText(
                                                 activity,
-                                                "附近需要定位权限，授权后点刷新",
+                                                "附近需要定位权限，授权后下拉刷新",
                                                 Toast.LENGTH_SHORT
                                             ).show()
                                         }
@@ -692,17 +696,8 @@ private fun FeedScreen(
                 }
             }
             // 频道排已去除：发现页固定推荐流，只留顶栏单排。
-            if (feedTab != "发现") {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (feedTab == "关注") "关注的人的最新笔记" else "附近的笔记（需要定位）",
-                        color = colors.secondaryText, fontSize = 13.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ActionPill("刷新", colors.brand) { load(refresh = true) }
-                }
-            }
+            // 关注/附近副标题+刷新行已去除（原行高未计入内容顶距，字压在卡片上）；
+            // 刷新走下拉或重按当前 tab。
         }
 
 
@@ -1988,16 +1983,14 @@ private fun NativeGlassBottomBar(
     modifier: Modifier = Modifier
 ) {
     val colors = rudaPageColors(state.dark, state.brandColor)
-    // 设计稿底栏五位带文字：首页/市集/红色+发布/消息(红点)/我。
+    // 底栏四位带文字：首页/红色+发布/消息(红点)/我（市集已去掉）。
     val tabs = listOf(
         Triple("HOME", R.drawable.ic_glass_home to R.drawable.ic_glass_home_sel, "首页"),
-        Triple("LIVE", R.drawable.ic_glass_live to R.drawable.ic_glass_live_sel, "市集"),
         Triple("PUBLISH", R.drawable.ic_glass_home to R.drawable.ic_glass_home_sel, "发布"),
         Triple("MESSAGES", R.drawable.ic_glass_message to R.drawable.ic_glass_message_sel, "消息"),
         Triple("ME", R.drawable.ic_glass_me to R.drawable.ic_glass_me_sel, "我")
     )
     val selectedKey = when (route) {
-        "MARKET" -> "LIVE"
         "MESSAGES" -> "MESSAGES"
         "ME", "PROFILE" -> "ME"
         else -> "HOME"
@@ -2076,13 +2069,17 @@ private fun NativeGlassBottomBar(
                         .clickable(
                             interactionSource = interactions[index],
                             indication = null
-                        ) { activity.handleTabClickByKey(key) }
+                        ) {
+                            // 发布走原生发布页，不再跳网页创作中心。
+                            if (key == "PUBLISH") state.route = "PUBLISH"
+                            else activity.handleTabClickByKey(key)
+                        }
                         .semantics { contentDescription = label },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     if (key == "PUBLISH") {
-                        // 中间红色发布胶囊（走网页创作中心）。
+                        // 红色发布胶囊（原生发布页）。
                         Box(
                             modifier = Modifier
                                 .graphicsLayer {
