@@ -1,6 +1,8 @@
 package com.ruda.app.nativefeed
 
 import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,14 +83,24 @@ fun createNativeLoginComposeView(
     onLogin: (String, String) -> Unit,
     onRequestQr: (Boolean) -> Unit,
     onOpenWebLogin: () -> Unit
-): ComposeView {
+): FrameLayout {
+    // 触摸拦截宿主：Compose 空白区不消费的点按若直接盖在 WebView 上，
+    // 会穿透到垫底的官方登录页（点任意处跳网页登录）。宿主 clickable
+    // 兜底消费子层未消费的触摸，子控件点击/输入不受影响。
+    val host = FrameLayout(activity)
+    host.isClickable = true
+    host.isFocusable = true
     val view = ComposeView(activity)
+    view.layoutParams = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+    )
     view.setContent {
         MiuixTheme(colors = lightColorScheme()) {
             NativeLoginScreen(state, onSendCode, onLogin, onRequestQr, onOpenWebLogin)
         }
     }
-    return view
+    host.addView(view)
+    return host
 }
 
 @Composable
