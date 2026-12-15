@@ -5704,6 +5704,61 @@ import androidx.compose.ui.platform.ComposeView;
                 /* JADX WARN: Code duplicated, block: B:98:0x01c5 A[EXC_TOP_SPLITTER, SYNTHETIC] */
 /* 2967 */      public void performHttpDownload(String str, String str2, String str3, String str4,
                         String str5, String str6, DownloadStore.Item item) {
+                    // 无水印变换地址个别形态会 404（ci 拼图/处理后缀失效），
+                    // 依次试原地址、剥 query、ci 限宽版，全失败才报最后一个错。
+                    java.util.List<String> candidates = downloadUrlCandidates(str);
+                    Exception lastError = null;
+                    for (int i = 0; i < candidates.size(); i++) {
+                        try {
+                            performHttpDownloadOnce(candidates.get(i), str2, str3, str4, str5, str6, item);
+                            return;
+                        } catch (Exception e) {
+                            lastError = e;
+                            AppLog.e("Download", "native attempt " + (i + 1) + "/" + candidates.size()
+                                    + " failed file=" + str2 + " error=" + e.getMessage(), null);
+                        }
+                    }
+                    String message = lastError == null ? null : lastError.getMessage();
+                    if (message == null || message.isEmpty()) {
+                        message = "网络请求失败";
+                    }
+                    DownloadStore.failed(item, message);
+                    AppLog.e("Download", "native failed file=" + str2 + " error=" + message, lastError);
+                    Haptics.play(this, Haptics.FAIL);
+                    showToast("下载失败：" + message);
+                }
+
+                private java.util.List<String> downloadUrlCandidates(String url) {
+                    java.util.List<String> list = new java.util.ArrayList<>();
+                    if (url == null || url.isEmpty()) {
+                        return list;
+                    }
+                    list.add(url);
+                    String noQuery = url;
+                    int q = url.indexOf('?');
+                    if (q > 0) {
+                        noQuery = url.substring(0, q);
+                    }
+                    // ci 原图：剥 query 拿原文件，再试限宽转码版。
+                    if (url.contains("ci.xiaohongshu.com/")) {
+                        if (!list.contains(noQuery)) {
+                            list.add(noQuery);
+                        }
+                        String capped = noQuery + "?imageView2/2/w/1440/format/jpg";
+                        if (!list.contains(capped)) {
+                            list.add(capped);
+                        }
+                    } else if (url.contains("xhscdn.com/") && q > 0) {
+                        // sns-webpic 带处理 query 时剥掉再试（感叹号后缀保留在路径里）。
+                        if (!list.contains(noQuery)) {
+                            list.add(noQuery);
+                        }
+                    }
+                    return list;
+                }
+
+                private void performHttpDownloadOnce(String str, String str2, String str3, String str4,
+                        String str5, String str6, DownloadStore.Item item) throws Exception {
                     HttpURLConnection connection = null;
                     DownloadOutput output = null;
                     try {
@@ -5724,7 +5779,8 @@ import androidx.compose.ui.platform.ComposeView;
                         int responseCode = connection.getResponseCode();
                         AppLog.i("Download", "native response code=" + responseCode
                                 + " type=" + connection.getContentType()
-                                + " length=" + connection.getContentLengthLong());
+                                + " length=" + connection.getContentLengthLong()
+                                + " url=" + AppLog.safeUrl(str));
                         if (responseCode < 200 || responseCode >= 300) {
                             throw new IllegalStateException("HTTP " + responseCode);
                         }
@@ -5759,20 +5815,13 @@ import androidx.compose.ui.platform.ComposeView;
                         DownloadStore.update(item, bytes, bytes);
                         DownloadStore.success(item, completed.mediaUri, completed.file);
                         AppLog.i("Download", "native success file=" + str2 + " bytes=" + bytes);
-/* 2.0.9 */             Haptics.play(this, Haptics.DONE);
+                        Haptics.play(this, Haptics.DONE);
                         showToast("已保存到 下载/ruda：" + str2);
                     } catch (Exception e) {
                         if (output != null) {
                             deleteDownloadOutput(output);
                         }
-                        String message = e.getMessage();
-                        if (message == null || message.isEmpty()) {
-                            message = "网络请求失败";
-                        }
-                        DownloadStore.failed(item, message);
-                        AppLog.e("Download", "native failed file=" + str2 + " error=" + message, e);
-/* 2.0.9 */             Haptics.play(this, Haptics.FAIL);
-                        showToast("下载失败：" + message);
+                        throw e;
                     } finally {
                         if (connection != null) {
                             connection.disconnect();
@@ -5780,10 +5829,6 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                 }
 
-                /* JADX INFO: Access modifiers changed from: private */
-                /* JADX WARN: Code duplicated, block: B:103:? A[SYNTHETIC] */
-                /* JADX WARN: Code duplicated, block: B:81:0x0163  */
-                /* JADX WARN: Code duplicated, block: B:85:0x015c A[EXC_TOP_SPLITTER, SYNTHETIC] */
                 /* JADX WARN: Code duplicated, block: B:89:0x0155 A[EXC_TOP_SPLITTER, SYNTHETIC] */
 /* 3061 */      public File downloadTempMedia(String str, String str2, String str3, String str4,
                         String str5, String str6, DownloadStore.Item item, long j) throws Exception {
