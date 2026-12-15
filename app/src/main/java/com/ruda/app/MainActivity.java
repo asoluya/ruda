@@ -602,6 +602,11 @@ import androidx.compose.ui.platform.ComposeView;
                                 MainActivity.this.webView.loadUrl(LOGIN_URL);
                                 MainActivity.this.startLoginGatePoll();
                             } else {
+                                /* 切号后桥页仍是旧账号会话，同样整桥重置。 */
+                                CookieManager.getInstance().flush();
+                                MainActivity.this.nativeState.setLoginEpoch(
+                                        MainActivity.this.nativeState
+                                                .getLoginEpoch() + 1);
                                 MainActivity.this.webView.loadUrl("https://www.xiaohongshu.com/explore");
                             }
                         }
@@ -871,6 +876,12 @@ import androidx.compose.ui.platform.ComposeView;
                     this.loginQrNoUiPolls = 0;
                     this.loginState.reset();
                     AppLog.i("Login", "login detected, enter explore");
+                    /* cookie 落盘 + 通知原生层整桥重置：桥页是闸门期
+                       以游客身份加载的（登录框发 qrcode/create、不发
+                       homefeed），不重置则登录后所有页面一直获取中。 */
+                    CookieManager.getInstance().flush();
+                    this.nativeState.setLoginEpoch(
+                            this.nativeState.getLoginEpoch() + 1);
                     updateNativeVisibility();
                     if (this.webView != null) {
                         this.webView.loadUrl(HOME_URL);
