@@ -1128,7 +1128,9 @@ internal fun ProfileScreen(
                                         .weight(1f)
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(
-                                            if (selected) Color.White
+                                            // 白色轨道上选中胶囊须浅灰，
+                                            // 白胶囊+白字会整字消失。
+                                            if (selected) Color(0xFFF2F2F4)
                                             else Color.Transparent
                                         )
                                         .clickable {
@@ -1140,7 +1142,7 @@ internal fun ProfileScreen(
                                 ) {
                                     Text(
                                         text = label,
-                                        color = if (selected) Color.White
+                                        color = if (selected) colors.primaryText
                                         else colors.secondaryText,
                                         fontSize = 15.sp,
                                         fontWeight = if (selected) FontWeight.Bold
