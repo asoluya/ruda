@@ -538,7 +538,7 @@ private fun FeedScreen(
     // 发现页无频道排顶栏更矮，内容上移不留白；关注/同城有副标题行保持原高。
     // 沉浸式：内容延伸到状态栏下，顶栏与内容顶部另加状态栏安全距。
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val contentTopPadding = (if (feedTab == "发现") 172.dp else 136.dp) + statusTopPadding
+    val contentTopPadding = (if (feedTab == "发现") 108.dp else 72.dp) + statusTopPadding
     // 接近底部自动续翻。
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -558,52 +558,19 @@ private fun FeedScreen(
                 .zIndex(1f)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
-            // 设计稿顶栏一排：菜单圆钮 / 本人头像 / 更多圆钮。
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlassCircleButton(backdrop, size = 52, onClick = {
-                    Haptics.play(activity, Haptics.TAP)
-                    activity.openSettings()
-                }) { MenuGlyph() }
-                Spacer(modifier = Modifier.weight(1f))
-                val selfAvatar = remember {
-                    activity.getSharedPreferences("native_bridge", android.content.Context.MODE_PRIVATE)
-                        .getString("self_avatar_v2", "") ?: ""
-                }
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .clickable { onOpenMe() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (selfAvatar.isNotBlank()) {
-                        AvatarAsyncImage(selfAvatar, Modifier.fillMaxSize())
-                    } else {
-                        GlassIcon(R.drawable.ic_glass_me, 28)
-                    }
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                GlassCircleButton(backdrop, size = 52, onClick = {
-                    Haptics.play(activity, Haptics.TAP)
-                    activity.openSettings()
-                }) { MoreGlyph() }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            // 二排：月亮钮 + 关注/发现/附近胶囊 + 搜索钮。
+            // 顶栏单排：菜单（原月亮钮位）+ 关注/发现/附近胶囊 + 头像 + 更多 + 搜索。
+            // 圆钮尺寸与原第二排一致（全 46，同搜索钮）；月亮钮去除。
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 GlassCircleButton(backdrop, size = 46, onClick = {
-                    Toast.makeText(activity, "浅色主题", Toast.LENGTH_SHORT).show()
-                }) { MoonGlyph() }
-                Spacer(modifier = Modifier.width(8.dp))
+                    Haptics.play(activity, Haptics.TAP)
+                    activity.openSettings()
+                }) { MenuGlyph() }
+                Spacer(modifier = Modifier.width(4.dp))
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -659,13 +626,37 @@ private fun FeedScreen(
                             Text(
                                 text = display,
                                 color = if (selected) colors.primaryText else colors.secondaryText,
-                                fontSize = 16.sp,
+                                fontSize = 15.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                val selfAvatar = remember {
+                    activity.getSharedPreferences("native_bridge", android.content.Context.MODE_PRIVATE)
+                        .getString("self_avatar_v2", "") ?: ""
+                }
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable { onOpenMe() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selfAvatar.isNotBlank()) {
+                        AvatarAsyncImage(selfAvatar, Modifier.fillMaxSize())
+                    } else {
+                        GlassIcon(R.drawable.ic_glass_me, 25)
+                    }
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                GlassCircleButton(backdrop, size = 46, onClick = {
+                    Haptics.play(activity, Haptics.TAP)
+                    activity.openSettings()
+                }) { MoreGlyph() }
+                Spacer(modifier = Modifier.width(4.dp))
                 GlassCircleButton(backdrop, size = 46, onClick = { onOpenSearch() }) {
                     SearchGlyph()
                 }
