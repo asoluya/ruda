@@ -520,7 +520,8 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                     // 原生层内嵌玻璃底栏（同合成采样瀑布流真折射），网页模式才用壳底栏。
                     if (this.bottomBar != null) {
-                        this.bottomBar.setVisibility(show || this.loginGateActive ? View.GONE : View.VISIBLE);
+                        this.bottomBar.setVisibility(show || this.loginGateActive
+                            || this.selectedTab == Tab.PUBLISH ? View.GONE : View.VISIBLE);
                     }
                     // 原生登录页：闸门期盖住官方登录页（网页兜底时让出）。
                     boolean showLogin = this.loginGateActive && !this.webLoginFallback;
@@ -3447,7 +3448,7 @@ import androidx.compose.ui.platform.ComposeView;
                             // 文件选择/上传链路现成），不再走原生发布页
                             // （点发布闪退即原生发布路径，绕开）。
                             // selectedTab=PUBLISH 时原生层自动隐藏、
-                            // 壳底栏显示，切回首页/消息/我恢复原生。
+                            // 壳底栏隐藏（返回回我页），切回首页/消息/我恢复原生。
                             AppLog.i("NativeFeed",
                                     "发布跳转 网页创作中心 url=" + PUBLISH_URL);
                             if (this.nativeState != null) {
@@ -3644,6 +3645,11 @@ import androidx.compose.ui.platform.ComposeView;
                     if (this.bottomBar == null) {
                         return;
                     }
+                    if (this.selectedTab == Tab.PUBLISH) {
+                        // 发布网页页隐藏底栏，滚动回调不得拉回
+                        hideBottomBarImmediately();
+                        return;
+                    }
                     if (this.fullPageImmersiveActive || this.mediaViewerActive
                             || this.customView != null || this.agreementDialog != null
                             || this.mainFrameError) {
@@ -3708,7 +3714,7 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 private void showBottomBarAutomatically() {
-                    if (this.loginGateActive) {
+                    if (this.loginGateActive || this.selectedTab == Tab.PUBLISH) {
                         return;
                     }
                     if (this.webView != null) {
@@ -3789,7 +3795,8 @@ import androidx.compose.ui.platform.ComposeView;
 /* 990 */               frameLayout.setBackgroundColor(i);
                     }
 /* 995 */           if (this.bottomBar != null) {
-/* 996 */               this.bottomBar.setVisibility(z || this.loginGateActive ? 8 : BLOB_PREPARING);
+/* 996 */               this.bottomBar.setVisibility(z || this.loginGateActive
+                            || this.selectedTab == Tab.PUBLISH ? 8 : BLOB_PREPARING);
                     }
 /* 998 */           if (z) {
 /* 999 */               if (this.videoDownloadButton != null) {
@@ -3883,7 +3890,8 @@ import androidx.compose.ui.platform.ComposeView;
 /* 1123 */              frameLayout.setBackgroundColor(i);
                     }
 /* 1128 */          if (this.bottomBar != null) {
-/* 1129 */              this.bottomBar.setVisibility(z || this.loginGateActive ? 8 : BLOB_PREPARING);
+/* 1129 */              this.bottomBar.setVisibility(z || this.loginGateActive
+                            || this.selectedTab == Tab.PUBLISH ? 8 : BLOB_PREPARING);
                     }
 /* 1131 */          if (z) {
 /* 1132 */              if (this.videoDownloadButton != null) {
@@ -4503,6 +4511,39 @@ import androidx.compose.ui.platform.ComposeView;
                     }
                 }
 
+
+                /* 发布网页页默认电脑模式：创作中心是桌面站，手机窄视口
+                   会把侧栏挤成一列。桌面 UA 全局已有，这里再把
+                   viewport 撑到 1280 宽视口整页缩放显示，可双指放大。 */
+                private boolean isCreatorUrl(String str) {
+                    if (str == null) {
+                        return false;
+                    }
+                    String host = Uri.parse(str).getHost();
+                    return host != null && host.endsWith("creator.xiaohongshu.com");
+                }
+
+                private void applyCreatorDesktopMode(WebView webView, String str) {
+                    if (webView == null || !isCreatorUrl(str)) {
+                        return;
+                    }
+                    WebSettings settings = webView.getSettings();
+                    settings.setUserAgentString(DESKTOP_USER_AGENT);
+                    settings.setUseWideViewPort(true);
+                    settings.setLoadWithOverviewMode(true);
+                    settings.setSupportZoom(true);
+                    settings.setBuiltInZoomControls(true);
+                    settings.setDisplayZoomControls(false);
+                    webView.evaluateJavascript(
+                            "(function(){try{var m=document.querySelector('meta[name=viewport]');"
+                            + "if(!m){m=document.createElement('meta');m.name='viewport';"
+                            + "(document.head||document.documentElement).appendChild(m);}"
+                            + "if(m.getAttribute('content')!=='width=1280'){"
+                            + "m.setAttribute('content','width=1280');}"
+                            + "}catch(e){}})();", null);
+                    AppLog.i("NativeFeed", "发布页电脑模式 宽视口1280 url=" + AppLog.safeUrl(str));
+                }
+
                 /** 栏目首屏（只有这些地址算「用户进了某个底栏」），内容页一律返回 null */
                 private Tab structuralTabOfUrl(String str) {
                     Uri uri;
@@ -5074,6 +5115,7 @@ import androidx.compose.ui.platform.ComposeView;
 /* 2261 */              super.onPageStarted(webView, str, bitmap);
                         MainActivity.this.injectBrandSkin(webView);
                         MainActivity.this.injectBottomBarAutoHide(webView);
+                        MainActivity.this.applyCreatorDesktopMode(webView, str);
 /* 88 */                MainActivity.this.currentMainUrl = str;
 /* 88 */                MainActivity.this.currentVideoUrl = null;
 /* 88 */                MainActivity.this.currentVideoName = null;
@@ -5103,6 +5145,7 @@ import androidx.compose.ui.platform.ComposeView;
 /* 2286 */              super.onPageCommitVisible(webView, str);
                         MainActivity.this.injectBrandSkin(webView);
                         MainActivity.this.injectBottomBarAutoHide(webView);
+                        MainActivity.this.applyCreatorDesktopMode(webView, str);
                         /* 2.0.1：首屏已经画出来了，这时候再去检查更新，不和首屏抢网络 */
                         MainActivity.this.startDeferredUpdateCheck();
 /* 88 */                if (!MainActivity.this.mainFrameError) {
@@ -5128,6 +5171,13 @@ import androidx.compose.ui.platform.ComposeView;
 /* 88 */                MainActivity.this.injectProfileNavigationGuard(webView);
 /* 88 */                MainActivity.this.injectBrandSkin(webView);
 /* 88 */                MainActivity.this.injectBottomBarAutoHide(webView);
+                        MainActivity.this.applyCreatorDesktopMode(webView, str);
+                        if (MainActivity.this.isCreatorUrl(str)) {
+                            // SPA 渲染后可能重置 viewport，延迟补一次
+                            webView.postDelayed(
+                                    () -> MainActivity.this.applyCreatorDesktopMode(webView, str),
+                                    900L);
+                        }
 /* 88 */                MainActivity.this.applyImmersiveMode(str);
                         /* 2.1.9：整页加载完成后再算一次通知球（登录页跳首页 / 消息页刷新） */
                         MainActivity.this.updateNotificationBallVisibility();
