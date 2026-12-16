@@ -370,10 +370,6 @@ private fun NativeRoot(
                 userId = if (state.route == "ME") "" else state.profileUserId,
                 onOpenNote = { detailNote = it },
                 onBack = { state.route = "HOME" })
-        } else if (note == null && state.route == "PUBLISH") {
-            PublishScreen(activity, state, api, bridge, backdrop,
-                onBack = { state.route = "HOME" },
-                onPublished = { state.route = "ME" })
         } else if (note == null && state.route == "SCAN") {
             ScanScreen(activity, state, backdrop, onBack = { state.route = "HOME" })
         } else if (note == null) {
@@ -402,8 +398,8 @@ private fun NativeRoot(
                 onDownload = onDownload
             )
         }
-        // 详情/发布页隐藏底栏，返回列表自动恢复。
-        if (detailNote == null && state.route != "PUBLISH") {
+        // 详情页隐藏底栏，返回列表自动恢复。
+        if (detailNote == null) {
             NativeGlassBottomBar(
                 activity = activity,
                 state = state,
@@ -1086,6 +1082,19 @@ private fun DetailScreen(
     var sendingComment by remember(seed.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val focusManager = LocalFocusManager.current
+    // 自己笔记才亮删除入口：作者 id 与 user/me 本人 uid 一致
+    // （种子与详情两份作者都判，详情解析丢 id 时种子兜底）。
+    val isOwnNote = remember(seed.id, note.author.id) {
+        api.isOwnNote(note) || api.isOwnNote(seed)
+    }
+    var showDeleteConfirm by remember(seed.id) { mutableStateOf(false) }
+    var deletingNote by remember(seed.id) { mutableStateOf(false) }
+    LaunchedEffect(seed.id, note.author.id) {
+        bridge.reportStage(
+            "删除入口判定 " + api.ownNoteDiag(note) +
+                " seedAuthor=" + seed.author.id.take(8)
+        )
+    }
 
     // 关输入条恢复点赞/收藏/评论底栏（草稿保留，重开还在）。
     // 发送中不关，免得在途请求回来无处落。
@@ -1264,6 +1273,40 @@ private fun DetailScreen(
         )
     }
 
+    // 删除自己笔记确认弹窗：确认才走创作中心代点删除，
+    // 删除中不关弹窗防重复点，成功回列表，失败报具体原因。
+    if (showDeleteConfirm) {
+        DeleteNoteConfirmDialog(
+            dark = state.dark,
+            brandColor = state.brandColor,
+            deleting = deletingNote,
+            onConfirm = {
+                if (!deletingNote) {
+                    deletingNote = true
+                    api.deleteOwnNote(note) { result ->
+                        deletingNote = false
+                        showDeleteConfirm = false
+                        result.onSuccess {
+                            Toast.makeText(
+                                context, "笔记已删除", Toast.LENGTH_SHORT
+                            ).show()
+                            onBack()
+                        }.onFailure { error ->
+                            val reason = error.message?.take(80).orEmpty()
+                            Toast.makeText(
+                                context,
+                                "删除失败" +
+                                    if (reason.isBlank()) "" else "：" + reason,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onDismiss = { if (!deletingNote) showDeleteConfirm = false }
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1319,6 +1362,21 @@ private fun DetailScreen(
                 GlassIcon(R.drawable.ic_glass_download_sel, 17)
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(text = "下载", color = colors.brand, fontSize = 14.sp)
+            }
+            // 自己笔记顶栏加删除入口（他人笔记不显示）。
+            if (isOwnNote) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            Haptics.play(activity, Haptics.TAP)
+                            showDeleteConfirm = true
+                        }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = "删除", color = colors.brand, fontSize = 14.sp)
+                }
             }
         }
 
@@ -1962,6 +2020,72 @@ private fun SaveImageConfirmDialog(
     }
 }
 
+// 删除自己笔记确认弹窗：与下载确认同款式，删除钮品牌红，
+// 删除中置灰文案防重复点，取消/点外关闭不删。
+@Composable
+private fun DeleteNoteConfirmDialog(
+    dark: Boolean,
+    brandColor: Int,
+    deleting: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = rudaPageColors(dark, brandColor)
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.card)
+                .padding(horizontal = 20.dp, vertical = 18.dp)
+        ) {
+            Text(
+                text = "删除这篇笔记？",
+                color = colors.primaryText,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "删除后将无法恢复，点赞、收藏和评论也会一并消失。",
+                color = colors.secondaryText,
+                fontSize = 13.sp
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (deleting) colors.brand.copy(alpha = 0.45f)
+                        else colors.brand
+                    )
+                    .clickable(enabled = !deleting) { onConfirm() }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (deleting) "删除中…" else "删除",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(enabled = !deleting) { onDismiss() }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(text = "取消", color = colors.secondaryText, fontSize = 15.sp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ZoomableImagePage(
     originalUrl: String,
@@ -2195,10 +2319,10 @@ private fun NativeGlassBottomBar(
     modifier: Modifier = Modifier
 ) {
     val colors = rudaPageColors(state.dark, state.brandColor)
-    // 底栏四位带文字：首页/红色+发布/消息(红点)/我（市集已去掉）。
+    // 底栏三位带文字：首页/消息(红点)/我。红色+发布已移走，
+    // 发布入口在「我」页右上角，点开跳网页创作中心。
     val tabs = listOf(
         Triple("HOME", R.drawable.ic_glass_home to R.drawable.ic_glass_home_sel, "首页"),
-        Triple("PUBLISH", R.drawable.ic_glass_home to R.drawable.ic_glass_home_sel, "发布"),
         Triple("MESSAGES", R.drawable.ic_glass_message to R.drawable.ic_glass_message_sel, "消息"),
         Triple("ME", R.drawable.ic_glass_me to R.drawable.ic_glass_me_sel, "我")
     )
@@ -2283,8 +2407,6 @@ private fun NativeGlassBottomBar(
                             indication = null
                         ) {
                             when {
-                                // 发布走原生发布页，不再跳网页创作中心。
-                                key == "PUBLISH" -> state.route = "PUBLISH"
                                 // 已在当前页再点底栏该项（首页/消息/我）：
                                 // 不切页，刷新当前页面（同下拉刷新）。
                                 // 他人主页 route=PROFILE 时点「我」仍回自己主页。
@@ -2299,58 +2421,39 @@ private fun NativeGlassBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    if (key == "PUBLISH") {
-                        // 红色发布胶囊（原生发布页）。
+                    Box(contentAlignment = Alignment.TopEnd) {
                         Box(
                             modifier = Modifier
                                 .graphicsLayer {
                                     scaleX = itemScale
                                     scaleY = itemScale
                                 }
-                                .size(width = 62.dp, height = 46.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color(0xFFFF4D6D), colors.brand)
-                                    )
-                                ),
+                                .size(28.dp),
                             contentAlignment = Alignment.Center
-                        ) { PlusGlyph() }
-                    } else {
-                        Box(contentAlignment = Alignment.TopEnd) {
+                        ) { GlassIcon(icon, 25) }
+                        if (key == "MESSAGES" && unreadCount > 0) {
                             Box(
                                 modifier = Modifier
-                                    .graphicsLayer {
-                                        scaleX = itemScale
-                                        scaleY = itemScale
-                                    }
-                                    .size(28.dp),
+                                    .offset(x = 8.dp, y = (-3).dp)
+                                    .clip(CircleShape)
+                                    .background(colors.brand)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
                                 contentAlignment = Alignment.Center
-                            ) { GlassIcon(icon, 25) }
-                            if (key == "MESSAGES" && unreadCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset(x = 8.dp, y = (-3).dp)
-                                        .clip(CircleShape)
-                                        .background(colors.brand)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                        color = Color.White, fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
+                            ) {
+                                Text(
+                                    text = if (unreadCount > 99) "99+" else unreadCount.toString(),
+                                    color = Color.White, fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
-                        Text(
-                            text = label,
-                            color = if (selected) colors.primaryText else colors.secondaryText,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                        )
                     }
+                    Text(
+                        text = label,
+                        color = if (selected) colors.primaryText else colors.secondaryText,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                    )
                 }
             }
         }

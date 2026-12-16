@@ -3416,7 +3416,7 @@ import androidx.compose.ui.platform.ComposeView;
                 }
 
                 /* 原生模式下底栏只切原生路由，不加载网页；返回是否已原生处理。
-                   发布除外，保留网页创作中心（上传/编辑链路是硬骨头）。 */
+                   发布不走这里：handleTabClick 里直接跳网页创作中心。 */
                 private boolean nativeRoute(Tab tab, String route) {
                     if (!AppSettings.isNativeModeEnabled(this)
                             || this.nativeFallbackSession) {
@@ -3443,10 +3443,17 @@ import androidx.compose.ui.platform.ComposeView;
                             }
                             break;
                         case BLOB_FAILED /* 2 */:
-                            if (!nativeRoute(Tab.PUBLISH, "PUBLISH")) {
+                            // 发布定版跳官方网页创作中心（主 WebView，
+                            // 文件选择/上传链路现成），不再走原生发布页
+                            // （点发布闪退即原生发布路径，绕开）。
+                            // selectedTab=PUBLISH 时原生层自动隐藏、
+                            // 壳底栏显示，切回首页/消息/我恢复原生。
+                            AppLog.i("NativeFeed",
+                                    "发布跳转 网页创作中心 url=" + PUBLISH_URL);
+                            if (this.nativeState != null) {
                                 this.nativeState.setRoute("HOME");
-                                loadTabUrl(Tab.PUBLISH, PUBLISH_URL);
                             }
+                            loadTabUrl(Tab.PUBLISH, PUBLISH_URL);
                             break;
                         case 3:
                             if (!nativeRoute(Tab.MESSAGES, "MESSAGES")) {
@@ -7919,6 +7926,13 @@ import androidx.compose.ui.platform.ComposeView;
                             && this.nativeView.getVisibility() == View.VISIBLE
                             && this.nativeState.getBackHandler() != null
                             && Boolean.TRUE.equals(this.nativeState.getBackHandler().invoke())) {
+                        return;
+                    }
+                    // 网页发布页返回：回「我」原生页（发布入口所在页），
+                    // 不走 WebView 历史（跨栏目会被边界拦截卡住）。
+                    if (this.selectedTab == Tab.PUBLISH) {
+                        AppLog.i("NativeFeed", "发布页返回 回我页");
+                        handleTabClick(Tab.ME);
                         return;
                     }
 /* 5379 */          if (this.customView != null) {

@@ -729,6 +729,14 @@ class SignBridge(context: Context) {
         }
     }
 
+    // 删自己笔记成功后清本人主页缓存：回「我」页重拉官方列表，
+    // 已删笔记不再靠缓存残留在笔记 tab 里。
+    fun clearSelfProfileCache() {
+        if (cachedUserId.isNotBlank()) {
+            PageCache.clearProfile(appContext, cachedUserId)
+        }
+    }
+
     // 页内点击官方入口（SPA 客户端路由，不走 loadUrl）前调用：
     // 清旧缓冲并把 pageTag 切到目标页，截获才不会被 expectTag 丢弃。
     fun preparePage(tag: String, clearBuffer: Boolean = true) {
@@ -1900,12 +1908,15 @@ class SignBridge(context: Context) {
         var msgNoise=/(emoji|redmoji|get_unread|users\/following)/i.test(p);
         var messaging=!msgNoise&&
           /(^\/api\/im\/|notification|\/you\/|chat|message|inbox|conversation)/i.test(p);
+        // 创作中心删笔记在 galaxy 域（note/delete），不在 sns 下，
+        // 不放行全文就永远截不到删除确认，只剩 DOM 猜测。
+        var noteDelete=p.indexOf('\/api\/galaxy\/')===0&&/delete/.test(p);
         // im 接口未必挂在 www 的 /api/ 下（可能独立 im 域名、
         // 路径只有 /im/web/v3/chats）：messaging/commerce 命中就
         // 全文回传，不再被 /api/ 前缀一刀切掉——私信 paths 里
         // 看得见却永远没正文就是这个坑。
-        if(p.indexOf('/api/')!==0&&!commerce&&!messaging) return;
-        if(p.indexOf('/api/sns/')!==0&&!commerce&&!messaging){
+        if(p.indexOf('/api/')!==0&&!commerce&&!messaging&&!noteDelete) return;
+        if(p.indexOf('/api/sns/')!==0&&!commerce&&!messaging&&!noteDelete){
           RudaSignBridge.onApiPath(p);
           return;
         }
@@ -1989,7 +2000,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
         preloadAborted = true
         bridge.cancelWaitersExcept(listOf(
             "/feed", "comment/page", "comment/sub/page",
-            "comment/post", "publish"
+            "comment/post", "publish", "note/delete"
         ))
     }
 
@@ -2283,7 +2294,13 @@ class RudaNativeApi(private val bridge: SignBridge) {
             coverUrl = parsed.coverUrl.ifBlank { note.coverUrl },
             imageUrls = parsed.imageUrls.ifEmpty { note.imageUrls },
             videoUrl = parsed.videoUrl.ifBlank { note.videoUrl },
-            author = if (parsed.author.name.isBlank()) note.author else parsed.author,
+            // 作者 id 单独补齐：详情解析常只有昵称无 id，整份替换会
+            // 把种子里的作者 id 冲掉，自己笔记判定（删入口）随之失效。
+            author = parsed.author.copy(
+                id = parsed.author.id.ifBlank { note.author.id },
+                name = parsed.author.name.ifBlank { note.author.name },
+                avatar = parsed.author.avatar.ifBlank { note.author.avatar }
+            ),
             likedCount = parsed.likedCount.ifBlank { note.likedCount },
             collectedCount = parsed.collectedCount.ifBlank { note.collectedCount },
             commentCount = parsed.commentCount.ifBlank { note.commentCount }
@@ -4840,6 +4857,534 @@ class RudaNativeApi(private val bridge: SignBridge) {
     fun setCollected(note: RudaNote, collected: Boolean, onDone: (Result<Boolean>) -> Unit) {
         markUserCall()
         clickOfficial(note, "collect", collected, onDone = onDone)
+    }
+
+    // 自己笔记判定：作者 id 与 user/me 校验过的本人 uid 一致。
+    // 本人 uid 先吃缓存（进过「我」页即有），没有再吃缓冲里最新
+    // 一条 user/me 根部解析并回填缓存；两处都没有判非自己，
+    // 详情页不亮删除入口，宁可不给也不误删他人笔记。
+    fun selfUid(): String {
+        bridge.cachedSelfIdentity()?.let { return it.uid }
+        val peeked = bridge.peekCapture("user/me")
+            ?.let { parseSelfIdentity(it, "user/me缓冲") }
+        if (peeked != null) {
+            bridge.rememberSelfIdentity(peeked)
+            return peeked.uid
+        }
+        return ""
+    }
+
+    fun isOwnNote(note: RudaNote): Boolean =
+        note.author.id.isNotBlank() && note.author.id == selfUid()
+
+    // 删除入口探针：只报 id 前 8 位，截图/日志即可定位判定结果。
+    fun ownNoteDiag(note: RudaNote): String =
+        "own=" + isOwnNote(note) + " author=" + note.author.id.take(8) +
+            " self=" + selfUid().take(8) + " note=" + note.id.take(8)
+
+    // 删除自己笔记：劫持路线不组装请求。官方网页详情页没有删除
+    // 入口，删除在创作中心笔记管理（卡片悬停删除钮加确认弹窗，
+    // 官方自己发 POST /api/galaxy/creator/note/delete）。桥页进
+    // 笔记管理，页内按 noteId 或唯一标题定位卡片，代点删除与
+    // 官方确认，截获删除响应确认；DOM 卡片消失/成功提示兜底。
+    // 标题重名多张卡片直接判死不点，防误删同名笔记。
+    fun deleteOwnNote(note: RudaNote, onDone: (Result<Boolean>) -> Unit) {
+        markUserCall()
+        if (!isOwnNote(note)) {
+            bridge.reportStage("删除笔记 拒绝 非自己笔记 " + ownNoteDiag(note))
+            onDone(Result.failure(NativeApiException(
+                NativeErrorKind.API, "not-own", "不是自己的笔记，不能删除")))
+            return
+        }
+        if (!writeInFlight.add("delete")) {
+            onDone(Result.failure(NativeApiException(
+                NativeErrorKind.API, "busy", "上一条删除还在处理")))
+            return
+        }
+        lastWriteAt = System.currentTimeMillis()
+        val handler = Handler(Looper.getMainLooper())
+        val startedAt = System.currentTimeMillis()
+        val waitPath = "/api/galaxy/creator/note/delete"
+        var done = false
+        var hitPath = ""
+        var confirmedAt = 0L
+        fun finish(result: Result<Boolean>) {
+            if (done) return
+            done = true
+            writeInFlight.remove("delete")
+            bridge.cancelCapture(waitPath)
+            if (result.isSuccess) bridge.clearSelfProfileCache()
+            onDone(result)
+        }
+        fun fail(code: String, message: String) =
+            finish(Result.failure(NativeApiException(
+                NativeErrorKind.API, code, message)))
+        bridge.reportStage("删除笔记 开始 " + ownNoteDiag(note) +
+            " title=" + note.title.take(20))
+        fun pollState() {
+            if (done) return
+            bridge.evalJs("window.__rudaDeleteState||''") { state ->
+                if (done) return@evalJs
+                when {
+                    state.startsWith("fail:") -> fail(
+                        "delete-" + state.removePrefix("fail:")
+                            .substringBefore(":"),
+                        "删除失败 " + state.removePrefix("fail:") +
+                            " paths=[" + bridge.capturedPaths() + "]")
+                    state.startsWith("done-dom") -> {
+                        bridge.reportStage("删除笔记 DOM确认 " + state +
+                            " paths=[" + bridge.capturedPaths() + "]")
+                        finish(Result.success(true))
+                    }
+                    state.startsWith("clicked-confirm") -> {
+                        if (confirmedAt == 0L) {
+                            confirmedAt = System.currentTimeMillis()
+                        }
+                        if (System.currentTimeMillis() - confirmedAt > 12_000L) {
+                            fail("no-response",
+                                "点了官方确认删除但无响应 " + state +
+                                    " paths=[" + bridge.capturedPaths() + "]")
+                        } else handler.postDelayed({ pollState() }, 800L)
+                    }
+                    System.currentTimeMillis() - startedAt > 55_000L -> fail(
+                        "timeout",
+                        "删除超时 state=" + state +
+                            " paths=[" + bridge.capturedPaths() + "]")
+                    else -> handler.postDelayed({ pollState() }, 800L)
+                }
+            }
+        }
+        bridge.awaitCapture(
+            path = waitPath,
+            match = { cap ->
+                val ok = cap.at >= startedAt - 500L &&
+                    (cap.reqBody.isBlank() || cap.reqBody.contains(note.id) ||
+                        cap.url.contains(note.id))
+                if (ok) hitPath = cap.path
+                ok
+            },
+            retrigger = false,
+            trigger = {
+                bridge.freshNavigate(
+                    "https://creator.xiaohongshu.com/new/note-manager" +
+                        "?source=official",
+                    "delete-note:" + note.id
+                )
+                handler.postDelayed({
+                    bridge.evalJs(deleteOwnNoteJs(note))
+                }, 2_800L)
+                handler.postDelayed({ pollState() }, 3_500L)
+            },
+            pathMatch = { path ->
+                val p = path.lowercase()
+                p.contains("note/delete") || p.contains("delete_note") ||
+                    (p.contains("/api/galaxy/") && p.contains("delete"))
+            },
+            timeoutMs = 50_000L,
+            expectTag = "delete-note:" + note.id
+        ) { result ->
+            if (done) return@awaitCapture
+            result.onSuccess {
+                bridge.reportStage("删除笔记 截获确认 hit=" + hitPath)
+                finish(Result.success(true))
+            }.onFailure { error ->
+                // 接口明确报错原样透传；纯超时交给 pollState 的
+                // DOM 确认/判死，不抢先回失败。
+                val apiError = error as? NativeApiException
+                if (apiError == null || apiError.kind != NativeErrorKind.TIMEOUT) {
+                    finish(Result.failure(error))
+                }
+            }
+        }
+    }
+
+    // 页内删除状态机：定位卡片（noteId 优先，标题须唯一）到悬停
+    // 删除钮（或更多菜单里的删除）到官方确认弹窗到卡片消失。
+    // 状态写 window.__rudaDeleteState 并回报诊断探针：
+    // working / found:* / clicked-* / done-dom:* / fail:*
+    private fun deleteOwnNoteJs(note: RudaNote): String {
+        return """
+(function(){
+  var noteId=${JSONObject.quote(note.id)};
+  var title=${JSONObject.quote(note.title.trim())};
+  function setState(s){
+    window.__rudaDeleteState=s;
+    try{RudaSignBridge.onStage('删除笔记 '+s);}catch(e){}
+  }
+  setState('working');
+  function norm(t){return String(t||'').replace(/\s+/g,'').trim();}
+  var titleNorm=norm(title);
+  function rendered(el){
+    if(!el) return false;
+    var r=el.getBoundingClientRect();
+    if(r.width<=0||r.height<=0) return false;
+    var st=getComputedStyle(el);
+    return st.display!=='none'&&st.visibility!=='hidden';
+  }
+  function attrsOf(el){
+    var parts=[String(el.className&&el.className.baseVal!==undefined
+      ?el.className.baseVal:el.className||''),String(el.id||'')];
+    ['aria-label','title','data-testid','data-type','data-action','role']
+      .forEach(function(a){
+        try{parts.push(String(el.getAttribute(a)||''));}catch(e){}
+      });
+    return parts.join(' ').toLowerCase();
+  }
+  function tap(el){
+    try{el.scrollIntoView({block:'center'});}catch(e){}
+    var r=el.getBoundingClientRect();
+    var x=r.left+r.width/2,y=r.top+r.height/2;
+    ['pointerdown','mousedown','pointerup','mouseup'].forEach(function(t){
+      try{
+        var ev=(t.indexOf('pointer')===0&&window.PointerEvent)
+          ?new PointerEvent(t,{bubbles:true,cancelable:true,view:window,
+              clientX:x,clientY:y,pointerId:1,pointerType:'touch'})
+          :new MouseEvent(t,{bubbles:true,cancelable:true,view:window,
+              clientX:x,clientY:y});
+        el.dispatchEvent(ev);
+      }catch(e){}
+    });
+    el.click();
+  }
+  function hover(el){
+    ['mouseover','mouseenter','mousemove'].forEach(function(t){
+      try{el.dispatchEvent(new MouseEvent(t,
+        {bubbles:true,cancelable:true,view:window}));}catch(e){}
+    });
+  }
+  function climbCard(el){
+    var node=el,best=null;
+    for(var d=0;d<9&&node;d++){
+      var r=node.getBoundingClientRect();
+      if(r.width>=200&&r.height>=60&&node.querySelector&&
+         node.querySelector('img')){
+        best=node;
+        if(r.width>460||r.height>560) break;
+      }
+      node=node.parentElement;
+    }
+    return best;
+  }
+  function dedupeCards(list){
+    var out=[];
+    list.forEach(function(c){
+      if(!c) return;
+      for(var i=0;i<out.length;i++){
+        if(out[i]===c||out[i].contains(c)) return;
+        if(c.contains(out[i])){out[i]=c;return;}
+      }
+      out.push(c);
+    });
+    return out;
+  }
+  function findCards(){
+    var byId=[],byTitle=[];
+    var els=document.querySelectorAll('a,div,span,h1,h2,h3,h4,p');
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(!rendered(el)) continue;
+      var href='';
+      try{href=String(el.getAttribute('href')||'');}catch(e){}
+      var dataId='';
+      try{
+        dataId=String(el.getAttribute('data-id')||'')+' '+
+          String(el.getAttribute('data-note-id')||'');
+      }catch(e){}
+      if(href.indexOf(noteId)>=0||dataId.indexOf(noteId)>=0){
+        byId.push(climbCard(el));
+        continue;
+      }
+      if(titleNorm.length>=2){
+        var t=norm(el.textContent);
+        if(t===titleNorm||
+           (t.indexOf(titleNorm)>=0&&t.length<=titleNorm.length+30)||
+           (t.length>=6&&titleNorm.indexOf(t.replace(/…+$/,''))>=0)){
+          byTitle.push(climbCard(el));
+        }
+      }
+    }
+    return {byId:dedupeCards(byId),byTitle:dedupeCards(byTitle)};
+  }
+  function findControl(root,mode){
+    var els=root.querySelectorAll('button,a,div,span,i,svg');
+    var best=null,bestScore=0,bestDesc='';
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(!rendered(el)) continue;
+      var r=el.getBoundingClientRect();
+      if(r.width<10||r.width>160||r.height<10||r.height>70) continue;
+      var t=norm(el.textContent);
+      var attrs=attrsOf(el);
+      var score=0,why='';
+      if(mode==='delete'){
+        if(t==='删除'){score+=10;why='text';}
+        if(attrs.indexOf('删除')>=0){score+=8;why+='+aria';}
+        if(/delete|trash|remove/.test(attrs)){score+=6;why+='+cls';}
+        if(t.length>6&&t!=='删除') score-=8;
+      }else{
+        if(t==='…'||t==='...'||t==='更多'||t==='操作'){score+=8;why='text';}
+        if(attrs.indexOf('更多')>=0||attrs.indexOf('操作')>=0||
+           attrs.indexOf('菜单')>=0){score+=7;why+='+aria';}
+        if(/more|ellipsis|operate|dropdown/.test(attrs)){
+          score+=6;why+='+cls';
+        }
+        if(t.length>6) score-=8;
+      }
+      if(score>bestScore){
+        bestScore=score;best=el;
+        bestDesc=why+' score='+score+' '+Math.round(r.width)+'x'+
+          Math.round(r.height);
+      }
+    }
+    return bestScore>=6?{el:best,desc:bestDesc}:null;
+  }
+  function scrollStep(){
+    var before=window.scrollY||0;
+    window.scrollBy(0,window.innerHeight*0.8);
+    var sc=document.querySelectorAll('*');
+    for(var j=0;j<sc.length;j++){
+      var e=sc[j];
+      if(e.scrollHeight>e.clientHeight+200){
+        e.scrollTop+=e.clientHeight*0.8;
+        e.dispatchEvent(new Event('scroll',{bubbles:true}));
+      }
+    }
+    return (window.scrollY||0)!==before;
+  }
+  function clickNextPage(){
+    var els=document.querySelectorAll('button,a,li,div,span');
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(!rendered(el)) continue;
+      var t=norm(el.textContent);
+      var attrs=attrsOf(el);
+      var isNext=t==='下一页'||attrs.indexOf('下一页')>=0||
+        /next/.test(attrs);
+      if(!isNext) continue;
+      if(/disabled/.test(attrs)||el.disabled) continue;
+      var r=el.getBoundingClientRect();
+      if(r.width>200||r.height>80) continue;
+      tap(el);
+      return true;
+    }
+    return false;
+  }
+  function clickAllTab(){
+    var els=document.querySelectorAll('div,span,a,li,button');
+    for(var i=0;i<els.length;i++){
+      var el=els[i];
+      if(!rendered(el)) continue;
+      var t=norm(el.textContent);
+      if(t!=='全部'&&t!=='全部笔记') continue;
+      var r=el.getBoundingClientRect();
+      if(r.width>180||r.height>70||r.top>420) continue;
+      tap(el);
+      return true;
+    }
+    return false;
+  }
+  var phase='find',attempts=0,card=null,stillScrolls=0,allTabTried=false;
+  function failNotFound(){
+    var body=norm(document.body?document.body.innerText:'').slice(0,120);
+    setState('fail:notfound:attempts='+attempts+' path='+
+      location.pathname+' body='+body);
+  }
+  function step(){
+    attempts++;
+    var path=location.pathname||'';
+    if(path.indexOf('login')>=0){
+      setState('fail:login:'+path);
+      return;
+    }
+    if(phase==='find'){
+      var found=findCards();
+      if(found.byId.length>=1){
+        card=found.byId[0];
+        setState('found:id cards='+found.byId.length);
+        phase='delete';attempts=0;
+        setTimeout(step,400);
+        return;
+      }
+      if(found.byTitle.length===1){
+        card=found.byTitle[0];
+        setState('found:title');
+        phase='delete';attempts=0;
+        setTimeout(step,400);
+        return;
+      }
+      if(found.byTitle.length>1){
+        setState('fail:ambiguous-title:cards='+found.byTitle.length);
+        return;
+      }
+      if(attempts===3&&!allTabTried){
+        allTabTried=true;
+        if(clickAllTab()){
+          setState('working:all-tab');
+          setTimeout(step,1200);
+          return;
+        }
+      }
+      if(attempts>=26){failNotFound();return;}
+      if(!scrollStep()){
+        stillScrolls++;
+        if(stillScrolls>=2&&clickNextPage()){
+          stillScrolls=0;
+          setState('working:next-page attempts='+attempts);
+          setTimeout(step,1500);
+          return;
+        }
+      }else{
+        stillScrolls=0;
+      }
+      setState('working:find attempts='+attempts);
+      setTimeout(step,900);
+      return;
+    }
+    if(phase==='delete'){
+      if(!card||!document.contains(card)){
+        setState('fail:card-lost');
+        return;
+      }
+      hover(card);
+      var del=findControl(card,'delete');
+      if(del){
+        hover(del.el);
+        tap(del.el);
+        setState('clicked-delete:'+del.desc);
+        phase='confirm';attempts=0;
+        setTimeout(step,700);
+        return;
+      }
+      var more=findControl(card,'more');
+      if(more&&attempts>=2){
+        hover(more.el);
+        tap(more.el);
+        setState('clicked-more:'+more.desc);
+        phase='menu';attempts=0;
+        setTimeout(step,700);
+        return;
+      }
+      if(attempts>=8){
+        setState('fail:no-delete-control');
+        return;
+      }
+      setState('working:delete attempts='+attempts);
+      setTimeout(step,700);
+      return;
+    }
+    if(phase==='menu'){
+      var items=[];
+      var els=document.querySelectorAll('button,a,div,span,li');
+      for(var i=0;i<els.length;i++){
+        var el=els[i];
+        if(!rendered(el)||norm(el.textContent)!=='删除') continue;
+        var r=el.getBoundingClientRect();
+        if(r.width<20||r.width>260||r.height<14||r.height>80) continue;
+        if(card&&card.contains(el)) continue;
+        items.push(el);
+      }
+      var inMenu=items.filter(function(el){
+        var node=el;
+        for(var d=0;d<6&&node;d++){
+          if(/menu|popover|dropdown|overlay|popup/.test(attrsOf(node)))
+            return true;
+          node=node.parentElement;
+        }
+        return false;
+      });
+      var pick=inMenu.length===1?inMenu[0]:
+        (items.length===1?items[0]:null);
+      if(pick){
+        tap(pick);
+        setState('clicked-menu-delete:items='+items.length);
+        phase='confirm';attempts=0;
+        setTimeout(step,700);
+        return;
+      }
+      if(items.length>1){
+        setState('fail:ambiguous-menu:items='+items.length);
+        return;
+      }
+      if(attempts>=8){
+        setState('fail:no-menu-delete');
+        return;
+      }
+      setTimeout(step,700);
+      return;
+    }
+    if(phase==='confirm'){
+      var dialogs=[];
+      var all=document.querySelectorAll('div,section');
+      for(var i=0;i<all.length;i++){
+        var el=all[i];
+        if(!rendered(el)) continue;
+        var r=el.getBoundingClientRect();
+        if(r.width<220||r.width>720||r.height<80||r.height>560) continue;
+        var t=norm(el.textContent);
+        if(t.length>300) continue;
+        if(t.indexOf('删除笔记')>=0||t.indexOf('确认删除')>=0||
+           t.indexOf('确定删除')>=0||t.indexOf('无法恢复')>=0||
+           t.indexOf('删除后')>=0){
+          dialogs.push(el);
+        }
+      }
+      dialogs.sort(function(a,b){
+        var ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
+        return ra.width*ra.height-rb.width*rb.height;
+      });
+      for(var d=0;d<dialogs.length;d++){
+        var btns=dialogs[d].querySelectorAll('button,a,div,span');
+        var confirmBtn=null,deleteBtn=null;
+        for(var b=0;b<btns.length;b++){
+          var btn=btns[b];
+          if(!rendered(btn)) continue;
+          var bt=norm(btn.textContent);
+          var br=btn.getBoundingClientRect();
+          if(br.width<36||br.width>280||br.height<20||br.height>80)
+            continue;
+          if(bt==='确定'||bt==='确认'||bt==='是的') confirmBtn=btn;
+          if(bt==='删除'||bt==='继续删除') deleteBtn=btn;
+        }
+        var target=confirmBtn||deleteBtn;
+        if(target){
+          tap(target);
+          setState('clicked-confirm:'+norm(target.textContent));
+          phase='verify';attempts=0;
+          setTimeout(step,900);
+          return;
+        }
+      }
+      if(attempts>=12){
+        setState('fail:no-confirm:dialogs='+dialogs.length);
+        return;
+      }
+      setState('working:confirm attempts='+attempts);
+      setTimeout(step,700);
+      return;
+    }
+    if(phase==='verify'){
+      var bodyText=norm(document.body?document.body.innerText:'');
+      if(bodyText.indexOf('删除成功')>=0||
+         bodyText.indexOf('已删除')>=0){
+        setState('done-dom:toast');
+        return;
+      }
+      if(card&&!document.contains(card)){
+        setState('done-dom:card-gone');
+        return;
+      }
+      if(attempts>=14){
+        setState('clicked-confirm:nochange');
+        return;
+      }
+      setTimeout(step,800);
+      return;
+    }
+  }
+  step();
+  return 'started';
+})()
+"""
     }
 
     private var publishing = false

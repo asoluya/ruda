@@ -1156,6 +1156,38 @@ internal fun ProfileScreen(
                 )
             }
         }
+        // 「我」页右上角发布入口：底栏红色+已移走，发布改这里，
+        // 点开跳官方网页创作中心（主 WebView），不走原生发布页。
+        if (userId.isBlank()) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(1f)
+                    .statusBarsPadding()
+                    .padding(end = 14.dp, top = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.brand)
+                    .clickable {
+                        Haptics.play(activity, Haptics.TAP)
+                        com.ruda.app.AppLog.i(
+                            "NativeFeed",
+                            "发布入口 我页右上角 跳网页创作中心"
+                        )
+                        activity.handleTabClickByKey("PUBLISH")
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PlusGlyph(15)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "发布",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1169,7 +1201,7 @@ internal fun ProfileScreen(
                     state = profileListState,
                     contentPadding = PaddingValues(
                         start = 14.dp, end = 14.dp,
-                        top = (if (userId.isBlank()) 12.dp else 76.dp) +
+                        top = (if (userId.isBlank()) 60.dp else 76.dp) +
                             WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
                         bottom = 96.dp
                     ),
