@@ -3088,24 +3088,54 @@ class RudaNativeApi(private val bridge: SignBridge) {
 
     // 搜索结果：导航官方搜索结果页，截获 search/notes 响应；
     // 结果结构与 homefeed 同为 items 加 note_card，复用笔记解析。
+    // 间歇失败根因（真机时好时坏）：旧 pathMatch 认所有含 search
+    // 的接口，联想/热搜/筛选响应先到就被当结果吃掉，解析为空
+    // 立刻判死，真正的 search/notes 还在路上；且触发只有滚动，
+    // 页面偶发没发请求（重定向/加载慢）时永不重导航。现只认
+    // search/notes、expectTag 钉本词页面、只吃本轮开始后的截获，
+    // 刷新失败自动重导航重试一次，探针报每轮结果。
     fun searchNotes(keyword: String, refresh: Boolean, onDone: (Result<FeedPage>) -> Unit) {
         markUserCall()
         val kw = keyword.trim()
-        if (refresh) bridge.freshNavigate(
-            "https://www.xiaohongshu.com/search_result?keyword=" + enc(kw) +
-                "&source=web_search_result_notes",
-            "search:" + kw
-        )
-        awaitNotes(
-            label = "search",
-            pathMatch = { it.contains("search") },
-            match = { cap ->
-                cap.url.contains(enc(kw)) || cap.reqBody.contains(kw) ||
-                    cap.path.contains("search/notes") || cap.path.contains("search_result")
-            },
-            trigger = { scrollBottom() },
-            onDone = onDone
-        )
+        val handler = Handler(Looper.getMainLooper())
+        var attempt = 0
+        fun run() {
+            attempt++
+            val startedAt = System.currentTimeMillis()
+            if (refresh || attempt > 1) bridge.freshNavigate(
+                "https://www.xiaohongshu.com/search_result?keyword=" + enc(kw) +
+                    "&source=web_search_result_notes",
+                "search:" + kw
+            )
+            bridge.reportStage("搜索 开始 kw=" + kw.take(20) +
+                " attempt=" + attempt + " refresh=" + refresh)
+            awaitNotes(
+                label = "search",
+                pathMatch = { it.contains("search/notes") },
+                match = { cap -> cap.at >= startedAt - 500L },
+                trigger = { scrollBottom() },
+                timeoutMs = 20_000L,
+                expectTag = if (refresh || attempt > 1) "search:" + kw else "",
+                ssrUrlPart = "search_result"
+            ) { result ->
+                if (result.isSuccess || attempt >= 2 || !refresh) {
+                    if (result.isFailure) {
+                        bridge.reportStage("搜索 失败 kw=" + kw.take(20) +
+                            " attempt=" + attempt + " err=" +
+                            (result.exceptionOrNull()?.message ?: "") +
+                            " paths=[" + bridge.capturedPaths() + "]")
+                    }
+                    onDone(result)
+                } else {
+                    bridge.reportStage("搜索 首轮失败重试 kw=" + kw.take(20) +
+                        " err=" + (result.exceptionOrNull()?.message ?: "") +
+                        " paths=[" + bridge.capturedPaths() + "]")
+                    bridge.cancelCapture("/api/sns/search")
+                    handler.postDelayed({ run() }, 800L)
+                }
+            }
+        }
+        run()
     }
 
     // 热搜词三路竞速：接口截获 ∥ DOM 下拉刮取 ∥ SSR 状态树。
@@ -4908,23 +4938,71 @@ class RudaNativeApi(private val bridge: SignBridge) {
         var done = false
         var hitPath = ""
         var confirmedAt = 0L
+        var lastState = ""
+        var injectCount = 0
+        var lastInjectAt = 0L
+        // 硬看门狗独立于 evalJs 回调：旧版轮询靠回调续命，桥页
+        // 导航/渲染忙时 evaluateJavascript 回调丢失，轮询链当场
+        // 断掉，截获超时又被显式忽略等轮询收尾，结果没人收尾，
+        // 弹窗永久停在「删除中…」且取消被禁（真机卡住即此）。
+        // 看门狗到点必回失败带最后状态/注入次数/截获路径。
+        lateinit var watchdog: Runnable
         fun finish(result: Result<Boolean>) {
             if (done) return
             done = true
+            handler.removeCallbacks(watchdog)
             writeInFlight.remove("delete")
             bridge.cancelCapture(waitPath)
             if (result.isSuccess) bridge.clearSelfProfileCache()
-            onDone(result)
+            // 回调统一切主线程，Compose 状态更新不靠调用方线程运气。
+            handler.post { onDone(result) }
         }
         fun fail(code: String, message: String) =
             finish(Result.failure(NativeApiException(
                 NativeErrorKind.API, code, message)))
+        watchdog = Runnable {
+            if (!done) {
+                bridge.reportStage("删除笔记 看门狗超时 state=" + lastState +
+                    " inject=" + injectCount +
+                    " paths=[" + bridge.capturedPaths() + "]")
+                fail("watchdog",
+                    "删除超时未确认（可能已删，去主页核对）state=" +
+                        lastState.ifBlank { "(空)" } +
+                        " inject=" + injectCount +
+                        " paths=[" + bridge.capturedPaths() + "]")
+            }
+        }
+        handler.postDelayed(watchdog, 40_000L)
         bridge.reportStage("删除笔记 开始 " + ownNoteDiag(note) +
             " title=" + note.title.take(20))
+        fun injectDeleteJs() {
+            injectCount++
+            lastInjectAt = System.currentTimeMillis()
+            bridge.reportStage("删除笔记 注入代点 #" + injectCount)
+            bridge.evalJs(deleteOwnNoteJs(note)) { receipt ->
+                bridge.reportStage("删除笔记 注入回执 #" + injectCount +
+                    " " + receipt.ifBlank { "(空)" })
+            }
+        }
+        // 轮询由 handler 自驱动续命，不等 evalJs 回调；回调只更新
+        // 状态与判终态。状态空白且已在笔记管理页，说明注入打在
+        // 旧页或被重定向冲掉，限次重注入而不是干等超时。
         fun pollState() {
             if (done) return
-            bridge.evalJs("window.__rudaDeleteState||''") { state ->
+            handler.postDelayed({ pollState() }, 900L)
+            bridge.evalJs(
+                "location.href+'|'+(window.__rudaDeleteState||'')"
+            ) { raw ->
                 if (done) return@evalJs
+                val href = raw.substringBefore('|')
+                val state = raw.substringAfter('|', "")
+                if (state != lastState) {
+                    lastState = state
+                    if (state.isNotBlank()) {
+                        bridge.reportStage("删除笔记 状态 " + state)
+                    }
+                }
+                val now = System.currentTimeMillis()
                 when {
                     state.startsWith("fail:") -> fail(
                         "delete-" + state.removePrefix("fail:")
@@ -4937,20 +5015,27 @@ class RudaNativeApi(private val bridge: SignBridge) {
                         finish(Result.success(true))
                     }
                     state.startsWith("clicked-confirm") -> {
-                        if (confirmedAt == 0L) {
-                            confirmedAt = System.currentTimeMillis()
-                        }
-                        if (System.currentTimeMillis() - confirmedAt > 12_000L) {
+                        if (confirmedAt == 0L) confirmedAt = now
+                        if (now - confirmedAt > 12_000L) {
                             fail("no-response",
                                 "点了官方确认删除但无响应 " + state +
                                     " paths=[" + bridge.capturedPaths() + "]")
-                        } else handler.postDelayed({ pollState() }, 800L)
+                        }
                     }
-                    System.currentTimeMillis() - startedAt > 55_000L -> fail(
-                        "timeout",
-                        "删除超时 state=" + state +
-                            " paths=[" + bridge.capturedPaths() + "]")
-                    else -> handler.postDelayed({ pollState() }, 800L)
+                    href.contains("login") && state.isBlank() ->
+                        fail("login", "创作中心要重新登录 " +
+                            href.substringBefore('?'))
+                    state.isBlank() &&
+                        href.contains("creator.xiaohongshu.com") &&
+                        href.contains("note-manager") &&
+                        now - lastInjectAt > 6_000L && injectCount < 3 ->
+                        injectDeleteJs()
+                    state.isBlank() && now - startedAt > 18_000L &&
+                        !href.contains("note-manager") ->
+                        fail("page-not-loaded",
+                            "笔记管理页没打开 " +
+                                href.substringBefore('?').take(80) +
+                                " inject=" + injectCount)
                 }
             }
         }
@@ -4970,9 +5055,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
                         "?source=official",
                     "delete-note:" + note.id
                 )
-                handler.postDelayed({
-                    bridge.evalJs(deleteOwnNoteJs(note))
-                }, 2_800L)
+                handler.postDelayed({ injectDeleteJs() }, 2_800L)
                 handler.postDelayed({ pollState() }, 3_500L)
             },
             pathMatch = { path ->
@@ -4980,7 +5063,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 p.contains("note/delete") || p.contains("delete_note") ||
                     (p.contains("/api/galaxy/") && p.contains("delete"))
             },
-            timeoutMs = 50_000L,
+            timeoutMs = 38_000L,
             expectTag = "delete-note:" + note.id
         ) { result ->
             if (done) return@awaitCapture
@@ -4989,7 +5072,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 finish(Result.success(true))
             }.onFailure { error ->
                 // 接口明确报错原样透传；纯超时交给 pollState 的
-                // DOM 确认/判死，不抢先回失败。
+                // DOM 确认/判死与硬看门狗收尾，不抢先回失败。
                 val apiError = error as? NativeApiException
                 if (apiError == null || apiError.kind != NativeErrorKind.TIMEOUT) {
                     finish(Result.failure(error))

@@ -510,6 +510,9 @@ private fun FeedScreen(
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val tabWidth = maxWidth / tabs.size
                         // 选中胶囊跟手：位置 = 当前页 + 页内偏移，滑动中连续移动。
+                        // 胶囊用主文字色实底（浅色近黑/深色近白）：
+                        // 旧 selectedChip 浅色近白、深色弱灰，在玻璃
+                        // 顶栏上几乎看不见选中态（真机反馈不清晰）。
                         val pos = (pagerState.currentPage +
                             pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
                         Box(
@@ -518,7 +521,7 @@ private fun FeedScreen(
                                 .width(tabWidth)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(colors.selectedChip)
+                                .background(colors.primaryText)
                         )
                         Row(modifier = Modifier.fillMaxSize()) {
                             tabs.forEachIndexed { index, (label, display) ->
@@ -558,12 +561,16 @@ private fun FeedScreen(
                                         .padding(vertical = 9.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
+                                    // 选中字用页面底色反白/反黑压在实底
+                                    // 胶囊上，特粗加大一号；未选中次级
+                                    // 色常规字重，对比拉满。
                                     Text(
                                         text = display,
-                                        color = if (selected) colors.primaryText
+                                        color = if (selected) colors.page
                                         else colors.secondaryText,
-                                        fontSize = 15.sp,
-                                        fontWeight = if (selected) FontWeight.Bold
+                                        fontSize = if (selected) 16.sp else 15.sp,
+                                        fontWeight = if (selected)
+                                            FontWeight.ExtraBold
                                         else FontWeight.Normal
                                     )
                                 }
@@ -1303,7 +1310,9 @@ private fun DetailScreen(
                     }
                 }
             },
-            onDismiss = { if (!deletingNote) showDeleteConfirm = false }
+            // 删除中也可关弹窗（后台继续，结果照样 Toast/回列表），
+            // 不把用户锁死在「删除中…」里。
+            onDismiss = { showDeleteConfirm = false }
         )
     }
 
@@ -2021,7 +2030,8 @@ private fun SaveImageConfirmDialog(
 }
 
 // 删除自己笔记确认弹窗：与下载确认同款式，删除钮品牌红，
-// 删除中置灰文案防重复点，取消/点外关闭不删。
+// 删除中置灰文案防重复点；取消/点外关闭始终可用（删除中关
+// 弹窗只是转后台，不取消已发出的删除）。
 @Composable
 private fun DeleteNoteConfirmDialog(
     dark: Boolean,
@@ -2076,11 +2086,14 @@ private fun DeleteNoteConfirmDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable(enabled = !deleting) { onDismiss() }
+                    .clickable { onDismiss() }
                     .padding(vertical = 11.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(text = "取消", color = colors.secondaryText, fontSize = 15.sp)
+                Text(
+                    text = if (deleting) "关闭（后台继续）" else "取消",
+                    color = colors.secondaryText, fontSize = 15.sp
+                )
             }
         }
     }
