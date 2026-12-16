@@ -89,6 +89,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -510,9 +512,9 @@ private fun FeedScreen(
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val tabWidth = maxWidth / tabs.size
                         // 选中胶囊跟手：位置 = 当前页 + 页内偏移，滑动中连续移动。
-                        // 胶囊用主文字色实底（浅色近黑/深色近白）：
-                        // 旧 selectedChip 浅色近白、深色弱灰，在玻璃
-                        // 顶栏上几乎看不见选中态（真机反馈不清晰）。
+                        // 选中胶囊颜色与底栏指示胶囊同步：同
+                        // selectedChip 底 + divider 描边（用户定版，
+                        // 不再用主文字色实底）。
                         val pos = (pagerState.currentPage +
                             pagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
                         Box(
@@ -521,7 +523,8 @@ private fun FeedScreen(
                                 .width(tabWidth)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(22.dp))
-                                .background(colors.primaryText)
+                                .background(colors.selectedChip.copy(alpha = 0.9f))
+                                .border(1.dp, colors.divider, RoundedCornerShape(22.dp))
                         )
                         Row(modifier = Modifier.fillMaxSize()) {
                             tabs.forEachIndexed { index, (label, display) ->
@@ -561,12 +564,11 @@ private fun FeedScreen(
                                         .padding(vertical = 9.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    // 选中字用页面底色反白/反黑压在实底
-                                    // 胶囊上，特粗加大一号；未选中次级
-                                    // 色常规字重，对比拉满。
+                                    // 选中字与底栏选中字同色（主文字色），
+                                    // 特粗加大一号；未选中次级色常规字重。
                                     Text(
                                         text = display,
-                                        color = if (selected) colors.page
+                                        color = if (selected) colors.primaryText
                                         else colors.secondaryText,
                                         fontSize = if (selected) 16.sp else 15.sp,
                                         fontWeight = if (selected)
@@ -2352,11 +2354,12 @@ private fun NativeGlassBottomBar(
             spring(dampingRatio = 0.72f, stiffness = 300f)
         )
     }
-    val interactions = tabs.map { (key, _, _) ->
-        remember(key) { MutableInteractionSource() }
-    }
-    val pressedStates = interactions.map { it.collectIsPressedAsState() }
-    val anyPressed = pressedStates.any { it.value }
+    // 拖动效果：整条底栏一个手势，胶囊跟手指横移，松手落到
+    // 最近一格切换；轻点（位移小于触摸阈值）走原点击逻辑。
+    var barPressed by remember { mutableStateOf(false) }
+    var pressedIndex by remember { mutableStateOf(-1) }
+    val anyPressed = barPressed
+    val dragScope = rememberCoroutineScope()
     val pressProgress by animateFloatAsState(
         targetValue = if (anyPressed) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
@@ -2381,6 +2384,88 @@ private fun NativeGlassBottomBar(
                 surfaceAlpha = 0.42f + 0.05f * pressProgress,
                 blurDp = 9f, lensDp = 18f + 6f * pressProgress
             )
+            .pointerInput(tabs.size, route) {
+                val tabWidthPx = (size.width - 4.dp.toPx()) / tabs.size
+                fun indexAt(x: Float): Int =
+                    ((x - 2.dp.toPx()) / tabWidthPx).toInt().coerceIn(0, tabs.lastIndex)
+                fun posAt(x: Float): Float =
+                    ((x - 2.dp.toPx()) / tabWidthPx - 0.5f)
+                        .coerceIn(0f, tabs.lastIndex.toFloat())
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent().changes
+                            .firstOrNull { it.changedToDown() } ?: continue
+                        val startX = down.position.x
+                        val startIndex = indexAt(startX)
+                        var dragging = false
+                        var lastHapticIndex = startIndex
+                        barPressed = true
+                        pressedIndex = startIndex
+                        var upX = startX
+                        var cancelled = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes
+                                .firstOrNull { it.id == down.id } ?: break
+                            upX = change.position.x
+                            if (!dragging &&
+                                kotlin.math.abs(upX - startX) > viewConfiguration.touchSlop
+                            ) {
+                                dragging = true
+                            }
+                            if (dragging) {
+                                change.consume()
+                                val pos = posAt(upX)
+                                dragScope.launch { indicatorPos.snapTo(pos) }
+                                val near = kotlin.math.round(pos).toInt()
+                                pressedIndex = near
+                                if (near != lastHapticIndex) {
+                                    lastHapticIndex = near
+                                    Haptics.play(activity, Haptics.TAP)
+                                }
+                            }
+                            if (change.changedToUpOrCanceled()) {
+                                cancelled = change.isCanceled
+                                if (dragging) change.consume()
+                                break
+                            }
+                        }
+                        barPressed = false
+                        pressedIndex = -1
+                        if (!cancelled) {
+                            if (dragging) {
+                                val target = kotlin.math.round(posAt(upX)).toInt()
+                                val key = tabs[target].first
+                                if (key == selectedKey) {
+                                    dragScope.launch {
+                                        indicatorPos.animateTo(
+                                            selectedIndex.toFloat(),
+                                            spring(dampingRatio = 0.72f, stiffness = 300f)
+                                        )
+                                    }
+                                } else {
+                                    activity.handleTabClickByKey(key)
+                                }
+                            } else {
+                                val key = tabs[startIndex].first
+                                if (key == route) {
+                                    Haptics.play(activity, Haptics.TAP)
+                                    state.pageRefreshEpoch++
+                                } else {
+                                    activity.handleTabClickByKey(key)
+                                }
+                            }
+                        } else if (dragging) {
+                            dragScope.launch {
+                                indicatorPos.animateTo(
+                                    selectedIndex.toFloat(),
+                                    spring(dampingRatio = 0.72f, stiffness = 300f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         val tabWidth = (maxWidth - 4.dp) / tabs.size
         Box(
@@ -2405,7 +2490,7 @@ private fun NativeGlassBottomBar(
             tabs.forEachIndexed { index, (key, icons, label) ->
                 val selected = key == selectedKey
                 val icon = if (selected) icons.second else icons.first
-                val pressed = pressedStates[index].value
+                val pressed = pressedIndex == index
                 val itemScale by animateFloatAsState(
                     targetValue = if (pressed) 1.14f else 1f,
                     animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f),
@@ -2415,21 +2500,6 @@ private fun NativeGlassBottomBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable(
-                            interactionSource = interactions[index],
-                            indication = null
-                        ) {
-                            when {
-                                // 已在当前页再点底栏该项（首页/消息/我）：
-                                // 不切页，刷新当前页面（同下拉刷新）。
-                                // 他人主页 route=PROFILE 时点「我」仍回自己主页。
-                                key == route -> {
-                                    Haptics.play(activity, Haptics.TAP)
-                                    state.pageRefreshEpoch++
-                                }
-                                else -> activity.handleTabClickByKey(key)
-                            }
-                        }
                         .semantics { contentDescription = label },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center

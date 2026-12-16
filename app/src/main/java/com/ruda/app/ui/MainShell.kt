@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +58,8 @@ import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
@@ -161,11 +167,12 @@ private fun rudaBottomBar(
             )
         }
     }
-    val interactions = tabs.map { tab ->
-        remember(tab.key) { MutableInteractionSource() }
-    }
-    val pressedStates = interactions.map { it.collectIsPressedAsState() }
-    val anyPressed = pressedStates.any { it.value }
+    // 拖动效果（与原生层底栏一致）：胶囊跟手指横移，松手落格
+    // 切换；轻点走原点击，「我」长按进设置保留。
+    var barPressed by remember { mutableStateOf(false) }
+    var pressedIndex by remember { mutableStateOf(-1) }
+    val anyPressed = barPressed
+    val dragScope = rememberCoroutineScope()
     val pressProgress by animateFloatAsState(
         targetValue = if (anyPressed) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
@@ -186,6 +193,88 @@ private fun rudaBottomBar(
                 val scale = 1f + 0.04f * pressProgress
                 scaleX = scale
                 scaleY = scale
+            }
+            .pointerInput(tabs.size, state.selectedKey) {
+                if (tabs.isEmpty()) return@pointerInput
+                val tabWidthPx = (size.width - 4.dp.toPx()) / tabs.size
+                fun indexAt(x: Float): Int =
+                    ((x - 2.dp.toPx()) / tabWidthPx).toInt().coerceIn(0, tabs.lastIndex)
+                fun posAt(x: Float): Float =
+                    ((x - 2.dp.toPx()) / tabWidthPx - 0.5f)
+                        .coerceIn(0f, tabs.lastIndex.toFloat())
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent().changes
+                            .firstOrNull { it.changedToDown() } ?: continue
+                        val startX = down.position.x
+                        val startIndex = indexAt(startX)
+                        var dragging = false
+                        var longPressed = false
+                        barPressed = true
+                        pressedIndex = startIndex
+                        var upX = startX
+                        var cancelled = false
+                        while (true) {
+                            val event = withTimeoutOrNull(
+                                viewConfiguration.longPressTimeoutMillis
+                            ) { awaitPointerEvent() }
+                            if (event == null) {
+                                if (!dragging && !longPressed &&
+                                    tabs[startIndex].key == "ME"
+                                ) {
+                                    longPressed = true
+                                    onMeLongClick()
+                                }
+                                continue
+                            }
+                            val change = event.changes
+                                .firstOrNull { it.id == down.id } ?: break
+                            upX = change.position.x
+                            if (!dragging &&
+                                kotlin.math.abs(upX - startX) > viewConfiguration.touchSlop
+                            ) {
+                                dragging = true
+                            }
+                            if (dragging) {
+                                change.consume()
+                                val pos = posAt(upX)
+                                dragScope.launch { indicatorPos.snapTo(pos) }
+                                pressedIndex = kotlin.math.round(pos).toInt()
+                            }
+                            if (change.changedToUpOrCanceled()) {
+                                cancelled = change.isCanceled
+                                if (dragging) change.consume()
+                                break
+                            }
+                        }
+                        barPressed = false
+                        pressedIndex = -1
+                        if (!cancelled && !longPressed) {
+                            if (dragging) {
+                                val target = kotlin.math.round(posAt(upX)).toInt()
+                                if (tabs[target].key == state.selectedKey) {
+                                    dragScope.launch {
+                                        indicatorPos.animateTo(
+                                            selectedIndex.coerceAtLeast(0).toFloat(),
+                                            spring(dampingRatio = 0.72f, stiffness = 300f)
+                                        )
+                                    }
+                                } else {
+                                    onTabClick(tabs[target].key)
+                                }
+                            } else {
+                                onTabClick(tabs[startIndex].key)
+                            }
+                        } else if (dragging) {
+                            dragScope.launch {
+                                indicatorPos.animateTo(
+                                    selectedIndex.coerceAtLeast(0).toFloat(),
+                                    spring(dampingRatio = 0.72f, stiffness = 300f)
+                                )
+                            }
+                        }
+                    }
+                }
             }
     ) {
         ShellGlassBackground(
@@ -241,7 +330,7 @@ private fun rudaBottomBar(
             tabs.forEachIndexed { index, tab ->
                 val selected = tab.key == state.selectedKey
                 val tint = if (selected) Color.White else unselected
-                val pressed = pressedStates[index].value
+                val pressed = pressedIndex == index
                 val scale by animateFloatAsState(
                     targetValue = if (pressed) 1.14f else 1f,
                     animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f),
@@ -255,12 +344,6 @@ private fun rudaBottomBar(
                             scaleX = scale
                             scaleY = scale
                         }
-                        .combinedClickable(
-                            interactionSource = interactions[index],
-                            indication = null,
-                            onClick = { onTabClick(tab.key) },
-                            onLongClick = if (tab.key == "ME") onMeLongClick else null
-                        )
                         .semantics { contentDescription = tab.label },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
