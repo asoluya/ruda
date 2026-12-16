@@ -789,6 +789,12 @@ class SignBridge(context: Context) {
         settings.databaseEnabled = true
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        // 创作中心是桌面站：桥全屏但 CSS 宽只有手机宽，窄视口被
+        // 官方判移动端重定向回 www 主页（删笔记真机即此，笔记管理
+        // 页没打开）。宽视口加 HOOK 里 creator 域 width=1280
+        // viewport，与主 WebView 发布页电脑模式同款。
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
         settings.userAgentString =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -1895,6 +1901,14 @@ class SignBridge(context: Context) {
   try{
     if(window.__rudaHooked) return 'hooked';
     window.__rudaHooked=1;
+    try{
+      if(location.hostname.indexOf('creator.')===0){
+        var mv=document.querySelector('meta[name=viewport]');
+        if(!mv){mv=document.createElement('meta');mv.name='viewport';
+          (document.head||document.documentElement).appendChild(mv);}
+        mv.setAttribute('content','width=1280');
+      }
+    }catch(e){}
     function pathOf(u){try{return new URL(u,location.href).pathname;}catch(e){return String(u||'');}}
     function report(url,reqBody,status,text){
       try{
@@ -4939,13 +4953,13 @@ class RudaNativeApi(private val bridge: SignBridge) {
         var hitPath = ""
         var confirmedAt = 0L
         var lastState = ""
-        var injectCount = 0
-        var lastInjectAt = 0L
-        // 硬看门狗独立于 evalJs 回调：旧版轮询靠回调续命，桥页
-        // 导航/渲染忙时 evaluateJavascript 回调丢失，轮询链当场
-        // 断掉，截获超时又被显式忽略等轮询收尾，结果没人收尾，
-        // 弹窗永久停在「删除中…」且取消被禁（真机卡住即此）。
-        // 看门狗到点必回失败带最后状态/注入次数/截获路径。
+        var lastHref = ""
+        var directInjected = false
+        var domInjected = false
+        var domInjectAt = 0L
+        var renavigated = false
+        var fallbackAt = 0L
+        // 硬看门狗独立于 evalJs 回调，到点必收尾带最后状态/页面。
         lateinit var watchdog: Runnable
         fun finish(result: Result<Boolean>) {
             if (done) return
@@ -4954,7 +4968,6 @@ class RudaNativeApi(private val bridge: SignBridge) {
             writeInFlight.remove("delete")
             bridge.cancelCapture(waitPath)
             if (result.isSuccess) bridge.clearSelfProfileCache()
-            // 回调统一切主线程，Compose 状态更新不靠调用方线程运气。
             handler.post { onDone(result) }
         }
         fun fail(code: String, message: String) =
@@ -4963,57 +4976,87 @@ class RudaNativeApi(private val bridge: SignBridge) {
         watchdog = Runnable {
             if (!done) {
                 bridge.reportStage("删除笔记 看门狗超时 state=" + lastState +
-                    " inject=" + injectCount +
+                    " href=" + lastHref.substringBefore('?') +
+                    " direct=" + directInjected + " dom=" + domInjected +
                     " paths=[" + bridge.capturedPaths() + "]")
                 fail("watchdog",
                     "删除超时未确认（可能已删，去主页核对）state=" +
                         lastState.ifBlank { "(空)" } +
-                        " inject=" + injectCount +
+                        " href=" + lastHref.substringBefore('?').take(80) +
                         " paths=[" + bridge.capturedPaths() + "]")
             }
         }
-        handler.postDelayed(watchdog, 40_000L)
+        handler.postDelayed(watchdog, 55_000L)
         bridge.reportStage("删除笔记 开始 " + ownNoteDiag(note) +
             " title=" + note.title.take(20))
-        fun injectDeleteJs() {
-            injectCount++
-            lastInjectAt = System.currentTimeMillis()
-            bridge.reportStage("删除笔记 注入代点 #" + injectCount)
-            bridge.evalJs(deleteOwnNoteJs(note)) { receipt ->
-                bridge.reportStage("删除笔记 注入回执 #" + injectCount +
-                    " " + receipt.ifBlank { "(空)" })
+        fun injectDirectJs() {
+            directInjected = true
+            bridge.reportStage("删除笔记 注入直调接口")
+            bridge.evalJs(deleteDirectJs(note)) { receipt ->
+                bridge.reportStage("删除笔记 直调回执 " +
+                    receipt.ifBlank { "(空)" })
             }
         }
-        // 轮询由 handler 自驱动续命，不等 evalJs 回调；回调只更新
-        // 状态与判终态。状态空白且已在笔记管理页，说明注入打在
-        // 旧页或被重定向冲掉，限次重注入而不是干等超时。
+        fun injectDomJs() {
+            domInjected = true
+            domInjectAt = System.currentTimeMillis()
+            bridge.reportStage("删除笔记 注入代点兜底")
+            bridge.evalJs(deleteOwnNoteJs(note)) { receipt ->
+                bridge.reportStage("删除笔记 代点回执 " +
+                    receipt.ifBlank { "(空)" })
+            }
+        }
+        fun startDomFallback(reason: String) {
+            if (domInjected || fallbackAt != 0L) return
+            fallbackAt = System.currentTimeMillis()
+            bridge.reportStage("删除笔记 直调失败转代点 " + reason)
+            bridge.freshNavigate(
+                "https://creator.xiaohongshu.com/new/note-manager" +
+                    "?source=official",
+                "delete-note:" + note.id
+            )
+        }
+        // 轮询由 handler 自驱动续命，不等 evalJs 回调。
+        // 落点选发布页（真机已证创作中心能进）：直调删除接口同源
+        // 发出；旧版直达笔记管理被窄视口重定向回 www 主页，
+        // 代点 JS 注入在主页上永远找不到卡片。
         fun pollState() {
             if (done) return
             handler.postDelayed({ pollState() }, 900L)
             bridge.evalJs(
-                "location.href+'|'+(window.__rudaDeleteState||'')"
+                "location.href+'|'+(window.__rudaDeleteState||'')+" +
+                    "'|'+window.innerWidth"
             ) { raw ->
                 if (done) return@evalJs
-                val href = raw.substringBefore('|')
-                val state = raw.substringAfter('|', "")
+                val parts = raw.split('|')
+                val href = parts.getOrElse(0) { "" }
+                val state = parts.getOrElse(1) { "" }
+                val innerWidth = parts.getOrElse(2) { "" }
+                lastHref = href
                 if (state != lastState) {
                     lastState = state
                     if (state.isNotBlank()) {
-                        bridge.reportStage("删除笔记 状态 " + state)
+                        bridge.reportStage("删除笔记 状态 " + state +
+                            " innerW=" + innerWidth)
                     }
                 }
                 val now = System.currentTimeMillis()
+                val onCreator = href.contains("creator.xiaohongshu.com")
                 when {
+                    state.startsWith("done-api") ||
+                        state.startsWith("done-dom") -> {
+                        bridge.reportStage("删除笔记 确认 " + state +
+                            " paths=[" + bridge.capturedPaths() + "]")
+                        finish(Result.success(true))
+                    }
+                    state.startsWith("fail-api:") ->
+                        startDomFallback(state)
                     state.startsWith("fail:") -> fail(
                         "delete-" + state.removePrefix("fail:")
                             .substringBefore(":"),
                         "删除失败 " + state.removePrefix("fail:") +
+                            " href=" + href.substringBefore('?').take(80) +
                             " paths=[" + bridge.capturedPaths() + "]")
-                    state.startsWith("done-dom") -> {
-                        bridge.reportStage("删除笔记 DOM确认 " + state +
-                            " paths=[" + bridge.capturedPaths() + "]")
-                        finish(Result.success(true))
-                    }
                     state.startsWith("clicked-confirm") -> {
                         if (confirmedAt == 0L) confirmedAt = now
                         if (now - confirmedAt > 12_000L) {
@@ -5022,20 +5065,52 @@ class RudaNativeApi(private val bridge: SignBridge) {
                                     " paths=[" + bridge.capturedPaths() + "]")
                         }
                     }
-                    href.contains("login") && state.isBlank() ->
+                    href.contains("login") && state.isBlank() &&
+                        now - startedAt > 6_000L ->
                         fail("login", "创作中心要重新登录 " +
                             href.substringBefore('?'))
-                    state.isBlank() &&
-                        href.contains("creator.xiaohongshu.com") &&
-                        href.contains("note-manager") &&
-                        now - lastInjectAt > 6_000L && injectCount < 3 ->
-                        injectDeleteJs()
-                    state.isBlank() && now - startedAt > 18_000L &&
-                        !href.contains("note-manager") ->
+                    // 直调：进创作中心任意页即可同源发接口。
+                    onCreator && !directInjected && fallbackAt == 0L &&
+                        state.isBlank() && now - startedAt > 1_500L ->
+                        injectDirectJs()
+                    // 代点兜底：笔记管理页到了再注入；状态残留
+                    // fail-api 说明注入还没跑，注入后状态会被覆盖。
+                    onCreator && href.contains("note-manager") &&
+                        fallbackAt != 0L && !domInjected &&
+                        now - fallbackAt > 2_500L ->
+                        injectDomJs()
+                    onCreator && href.contains("note-manager") &&
+                        domInjected && state.isBlank() &&
+                        now - domInjectAt > 6_000L ->
+                        injectDomJs()
+                    // 被重定向出创作中心：重导航一次发布页，
+                    // 再出就带 innerWidth 判死供截图定位。
+                    !onCreator && href.isNotBlank() &&
+                        now - startedAt > 7_000L && fallbackAt == 0L -> {
+                        if (!renavigated) {
+                            renavigated = true
+                            bridge.reportStage("删除笔记 被重定向 " +
+                                href.substringBefore('?') +
+                                " innerW=" + innerWidth + " 重导航发布页")
+                            bridge.freshNavigate(
+                                "https://creator.xiaohongshu.com" +
+                                    "/publish/publish?source=official",
+                                "delete-note:" + note.id
+                            )
+                        } else if (now - startedAt > 16_000L) {
+                            fail("redirected",
+                                "创作中心进不去被重定向 " +
+                                    href.substringBefore('?').take(80) +
+                                    " innerW=" + innerWidth)
+                        }
+                    }
+                    fallbackAt != 0L && !onCreator &&
+                        now - fallbackAt > 14_000L ->
                         fail("page-not-loaded",
                             "笔记管理页没打开 " +
                                 href.substringBefore('?').take(80) +
-                                " inject=" + injectCount)
+                                " innerW=" + innerWidth +
+                                " state=" + lastState)
                 }
             }
         }
@@ -5051,19 +5126,18 @@ class RudaNativeApi(private val bridge: SignBridge) {
             retrigger = false,
             trigger = {
                 bridge.freshNavigate(
-                    "https://creator.xiaohongshu.com/new/note-manager" +
+                    "https://creator.xiaohongshu.com/publish/publish" +
                         "?source=official",
                     "delete-note:" + note.id
                 )
-                handler.postDelayed({ injectDeleteJs() }, 2_800L)
-                handler.postDelayed({ pollState() }, 3_500L)
+                handler.postDelayed({ pollState() }, 1_200L)
             },
             pathMatch = { path ->
                 val p = path.lowercase()
                 p.contains("note/delete") || p.contains("delete_note") ||
                     (p.contains("/api/galaxy/") && p.contains("delete"))
             },
-            timeoutMs = 38_000L,
+            timeoutMs = 52_000L,
             expectTag = "delete-note:" + note.id
         ) { result ->
             if (done) return@awaitCapture
@@ -5071,14 +5145,153 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 bridge.reportStage("删除笔记 截获确认 hit=" + hitPath)
                 finish(Result.success(true))
             }.onFailure { error ->
-                // 接口明确报错原样透传；纯超时交给 pollState 的
-                // DOM 确认/判死与硬看门狗收尾，不抢先回失败。
+                // 接口明确报错：直调阶段转代点兜底，代点阶段才判死；
+                // 纯超时交给 pollState 与硬看门狗收尾。
                 val apiError = error as? NativeApiException
-                if (apiError == null || apiError.kind != NativeErrorKind.TIMEOUT) {
-                    finish(Result.failure(error))
+                if (apiError == null ||
+                    apiError.kind != NativeErrorKind.TIMEOUT) {
+                    if (fallbackAt == 0L && !domInjected) {
+                        startDomFallback("截获报错 " +
+                            (error.message ?: ""))
+                    } else {
+                        finish(Result.failure(error))
+                    }
                 }
             }
         }
+    }
+
+    // 直调删除接口：创作中心签名 XYW_（MD5(url=path+JSON) 后
+    // AES-128-CBC 固定 key/iv 加密信封，a1 cookie 参与），页内
+    // WebCrypto 算 AES、同源 fetch 发出，官方 cookie 天然带上。
+    // 每步探针：a1 长度/签名/HTTP/响应 code，失败回 fail-api
+    // 由原生转 DOM 代点兜底，不假装成功。
+    private fun deleteDirectJs(note: RudaNote): String {
+        return """
+(function(){
+  var noteId=${JSONObject.quote(note.id)};
+  function setState(s){
+    window.__rudaDeleteState=s;
+    try{RudaSignBridge.onStage('删除笔记 '+s);}catch(e){}
+  }
+  setState('working:direct');
+  function md5cycle(x,k){var a=x[0],b=x[1],c=x[2],d=x[3];
+    function ff(a,b,c,d,x,s,t){a=(a+((b&c)|(~b&d))+x+t)|0;
+      return (((a<<s)|(a>>>(32-s)))+b)|0;}
+    function gg(a,b,c,d,x,s,t){a=(a+((b&d)|(c&~d))+x+t)|0;
+      return (((a<<s)|(a>>>(32-s)))+b)|0;}
+    function hh(a,b,c,d,x,s,t){a=(a+(b^c^d)+x+t)|0;
+      return (((a<<s)|(a>>>(32-s)))+b)|0;}
+    function ii(a,b,c,d,x,s,t){a=(a+(c^(b|~d))+x+t)|0;
+      return (((a<<s)|(a>>>(32-s)))+b)|0;}
+    a=ff(a,b,c,d,k[0],7,-680876936);d=ff(d,a,b,c,k[1],12,-389564586);
+    c=ff(c,d,a,b,k[2],17,606105819);b=ff(b,c,d,a,k[3],22,-1044525330);
+    a=ff(a,b,c,d,k[4],7,-176418897);d=ff(d,a,b,c,k[5],12,1200080426);
+    c=ff(c,d,a,b,k[6],17,-1473231341);b=ff(b,c,d,a,k[7],22,-45705983);
+    a=ff(a,b,c,d,k[8],7,1770035416);d=ff(d,a,b,c,k[9],12,-1958414417);
+    c=ff(c,d,a,b,k[10],17,-42063);b=ff(b,c,d,a,k[11],22,-1990404162);
+    a=ff(a,b,c,d,k[12],7,1804603682);d=ff(d,a,b,c,k[13],12,-40341101);
+    c=ff(c,d,a,b,k[14],17,-1502002290);b=ff(b,c,d,a,k[15],22,1236535329);
+    a=gg(a,b,c,d,k[1],5,-165796510);d=gg(d,a,b,c,k[6],9,-1069501632);
+    c=gg(c,d,a,b,k[11],14,643717713);b=gg(b,c,d,a,k[0],20,-373897302);
+    a=gg(a,b,c,d,k[5],5,-701558691);d=gg(d,a,b,c,k[10],9,38016083);
+    c=gg(c,d,a,b,k[15],14,-660478335);b=gg(b,c,d,a,k[4],20,-405537848);
+    a=gg(a,b,c,d,k[9],5,568446438);d=gg(d,a,b,c,k[14],9,-1019803690);
+    c=gg(c,d,a,b,k[3],14,-187363961);b=gg(b,c,d,a,k[8],20,1163531501);
+    a=gg(a,b,c,d,k[13],5,-1444681467);d=gg(d,a,b,c,k[2],9,-51403784);
+    c=gg(c,d,a,b,k[7],14,1735328473);b=gg(b,c,d,a,k[12],20,-1926607734);
+    a=hh(a,b,c,d,k[5],4,-378558);d=hh(d,a,b,c,k[8],11,-2022574463);
+    c=hh(c,d,a,b,k[11],16,1839030562);b=hh(b,c,d,a,k[14],23,-35309556);
+    a=hh(a,b,c,d,k[1],4,-1530992060);d=hh(d,a,b,c,k[4],11,1272893353);
+    c=hh(c,d,a,b,k[7],16,-155497632);b=hh(b,c,d,a,k[10],23,-1094730640);
+    a=hh(a,b,c,d,k[13],4,681279174);d=hh(d,a,b,c,k[0],11,-358537222);
+    c=hh(c,d,a,b,k[3],16,-722521979);b=hh(b,c,d,a,k[6],23,76029189);
+    a=hh(a,b,c,d,k[9],4,-640364487);d=hh(d,a,b,c,k[12],11,-421815835);
+    c=hh(c,d,a,b,k[15],16,530742520);b=hh(b,c,d,a,k[2],23,-995338651);
+    a=ii(a,b,c,d,k[0],6,-198630844);d=ii(d,a,b,c,k[7],10,1126891415);
+    c=ii(c,d,a,b,k[14],15,-1416354905);b=ii(b,c,d,a,k[5],21,-57434055);
+    a=ii(a,b,c,d,k[12],6,1700485571);d=ii(d,a,b,c,k[3],10,-1894986606);
+    c=ii(c,d,a,b,k[10],15,-1051523);b=ii(b,c,d,a,k[1],21,-2054922799);
+    a=ii(a,b,c,d,k[8],6,1873313359);d=ii(d,a,b,c,k[15],10,-30611744);
+    c=ii(c,d,a,b,k[6],15,-1560198380);b=ii(b,c,d,a,k[13],21,1309151649);
+    a=ii(a,b,c,d,k[4],6,-145523070);d=ii(d,a,b,c,k[11],10,-1120210379);
+    c=ii(c,d,a,b,k[2],15,718787259);b=ii(b,c,d,a,k[9],21,-343485551);
+    x[0]=(a+x[0])|0;x[1]=(b+x[1])|0;x[2]=(c+x[2])|0;x[3]=(d+x[3])|0;}
+  function md5blk(s){var md5blks=[],i;
+    for(i=0;i<64;i+=4){md5blks[i>>2]=s.charCodeAt(i)+(s.charCodeAt(i+1)<<8)+
+      (s.charCodeAt(i+2)<<16)+(s.charCodeAt(i+3)<<24);}
+    return md5blks;}
+  function md5(s){
+    var n=s.length,state=[1732584193,-271733879,-1732584194,271733878],i;
+    for(i=64;i<=n;i+=64){md5cycle(state,md5blk(s.substring(i-64,i)));}
+    s=s.substring(i-64);
+    var tail=new Array(16).fill(0);
+    for(i=0;i<s.length;i++){tail[i>>2]|=s.charCodeAt(i)<<((i%4)<<3);}
+    tail[i>>2]|=0x80<<((i%4)<<3);
+    if(i>55){md5cycle(state,tail);tail=new Array(16).fill(0);}
+    tail[14]=n*8;md5cycle(state,tail);
+    var hex='';
+    for(i=0;i<4;i++){for(var j=0;j<4;j++){
+      var b=(state[i]>>(j*8))&0xff;
+      hex+=(b<16?'0':'')+b.toString(16);}}
+    return hex;}
+  function cookieVal(name){
+    var m=document.cookie.match(new RegExp('(^|; )'+name+'=([^;]*)'));
+    return m?decodeURIComponent(m[2]):'';}
+  function b64(bytes){
+    var bin='';bytes.forEach(function(b){bin+=String.fromCharCode(b);});
+    return btoa(bin);}
+  (async function(){
+    try{
+      var a1=cookieVal('a1');
+      setState('working:direct a1len='+a1.length+
+        ' href='+location.pathname);
+      if(!a1){setState('fail-api:no-a1');return;}
+      if(!window.crypto||!crypto.subtle){
+        setState('fail-api:no-subtle');return;}
+      var api='/api/galaxy/creator/note/delete';
+      var data={note_id:noteId};
+      var body=JSON.stringify(data);
+      var x1=md5('url='+api+body);
+      var x4=Date.now();
+      var plain='x1='+x1+';x2=0|0|0|1|0|0|1|0|0|0|1|0|0|0|0|1|0|0|0'+
+        ';x3='+a1+';x4='+x4+';';
+      var enc=new TextEncoder();
+      var key=await crypto.subtle.importKey('raw',
+        enc.encode('7cc4adla5ay0701v'),{name:'AES-CBC'},false,['encrypt']);
+      var cipher=await crypto.subtle.encrypt(
+        {name:'AES-CBC',iv:enc.encode('4uzjr7mbsibcaldp')},key,
+        enc.encode(btoa(plain)));
+      var payload=Array.from(new Uint8Array(cipher)).map(function(b){
+        return (b<16?'0':'')+b.toString(16);}).join('');
+      var envelope={signSvn:'56',signType:'x2',appId:'ugc',
+        signVersion:'1',payload:payload};
+      var xs='XYW_'+btoa(JSON.stringify(envelope));
+      setState('working:direct signed x1='+x1.slice(0,8));
+      var resp=await fetch(api,{method:'POST',credentials:'include',
+        headers:{'content-type':'application/json;charset=UTF-8',
+          'x-s':xs,'x-t':String(x4)},
+        body:body});
+      var text=await resp.text();
+      var code='',msg='';
+      try{var j=JSON.parse(text);code=j.code;
+        msg=j.msg||j.message||'';}catch(e){}
+      setState('working:direct http='+resp.status+' code='+code+
+        ' msg='+String(msg).slice(0,40));
+      if(resp.status===200&&(code===0||code===200||code==='0')){
+        setState('done-api:http='+resp.status+' code='+code);
+      }else{
+        setState('fail-api:http='+resp.status+' code='+code+
+          ' msg='+String(msg).slice(0,60)+
+          ' body='+text.slice(0,80).replace(/[|\s]+/g,' '));
+      }
+    }catch(e){
+      setState('fail-api:err='+String(e&&e.message||e).slice(0,80));
+    }
+  })();
+  return 'started';
+})()
+"""
     }
 
     // 页内删除状态机：定位卡片（noteId 优先，标题须唯一）到悬停
@@ -5173,7 +5386,10 @@ class RudaNativeApi(private val bridge: SignBridge) {
         dataId=String(el.getAttribute('data-id')||'')+' '+
           String(el.getAttribute('data-note-id')||'');
       }catch(e){}
-      if(href.indexOf(noteId)>=0||dataId.indexOf(noteId)>=0){
+      var impression='';
+      try{impression=String(el.getAttribute('data-impression')||'');}catch(e){}
+      if(href.indexOf(noteId)>=0||dataId.indexOf(noteId)>=0||
+         impression.indexOf(noteId)>=0){
         byId.push(climbCard(el));
         continue;
       }
@@ -5258,7 +5474,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
       var el=els[i];
       if(!rendered(el)) continue;
       var t=norm(el.textContent);
-      if(t!=='全部'&&t!=='全部笔记') continue;
+      if(t!=='已发布'&&t!=='全部'&&t!=='全部笔记') continue;
       var r=el.getBoundingClientRect();
       if(r.width>180||r.height>70||r.top>420) continue;
       tap(el);
