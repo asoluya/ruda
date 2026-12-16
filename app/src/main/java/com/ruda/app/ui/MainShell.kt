@@ -39,7 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.res.painterResource
@@ -241,9 +241,9 @@ private fun rudaBottomBar(
                                 dragScope.launch { indicatorPos.snapTo(pos) }
                                 pressedIndex = kotlin.math.round(pos).toInt()
                             }
-                            if (change.changedToUpOrCanceled()) {
-                                // PointerInputChange 无公开 isCanceled，
-                                // up/cancel 同走落格（cancel 极罕见）。
+                            if (change.changedToUpIgnoreConsumed()) {
+                                // Compose 1.13 无 changedToUpOrCanceled；拖动中已
+                                // consume，必须 IgnoreConsumed 才认得抬手。
                                 if (dragging) change.consume()
                                 break
                             }

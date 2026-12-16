@@ -90,7 +90,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.changedToDown
-import androidx.compose.ui.input.pointer.changedToUpOrCanceled
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -2424,9 +2424,9 @@ private fun NativeGlassBottomBar(
                                     Haptics.play(activity, Haptics.TAP)
                                 }
                             }
-                            if (change.changedToUpOrCanceled()) {
-                                // PointerInputChange 无公开 isCanceled，
-                                // up/cancel 同走落格（cancel 极罕见）。
+                            if (change.changedToUpIgnoreConsumed()) {
+                                // Compose 1.13 无 changedToUpOrCanceled；拖动中已
+                                // consume，必须 IgnoreConsumed 才认得抬手。
                                 if (dragging) change.consume()
                                 break
                             }
