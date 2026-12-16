@@ -242,7 +242,8 @@ private fun rudaBottomBar(
                                 pressedIndex = kotlin.math.round(pos).toInt()
                             }
                             if (change.changedToUpOrCanceled()) {
-                                cancelled = change.isCanceled
+                                // PointerInputChange 无公开 isCanceled，
+                                // up/cancel 同走落格（cancel 极罕见）。
                                 if (dragging) change.consume()
                                 break
                             }
