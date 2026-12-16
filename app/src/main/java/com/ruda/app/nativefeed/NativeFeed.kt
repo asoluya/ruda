@@ -1299,7 +1299,7 @@ private fun DetailScreen(
                             ).show()
                             onBack()
                         }.onFailure { error ->
-                            val reason = error.message?.take(80).orEmpty()
+                            val reason = error.message?.take(160).orEmpty()
                             Toast.makeText(
                                 context,
                                 "删除失败" +

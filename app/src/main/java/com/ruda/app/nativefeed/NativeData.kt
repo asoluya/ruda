@@ -4946,6 +4946,11 @@ class RudaNativeApi(private val bridge: SignBridge) {
             return
         }
         lastWriteAt = System.currentTimeMillis()
+        // 删除独占桥：markUserCall 白名单保留的详情/评论 waiter
+        // retrigger 会把桥拉回 explore/<noteId>（ruda-26 真机
+        // 笔记管理页没打开、href 停在 explore/6… 即此），删除
+        // 期间全部作废，只留删除自己的 waiter。
+        bridge.cancelWaitersExcept(listOf("note/delete"))
         val handler = Handler(Looper.getMainLooper())
         val startedAt = System.currentTimeMillis()
         val waitPath = "/api/galaxy/creator/note/delete"
@@ -4959,6 +4964,12 @@ class RudaNativeApi(private val bridge: SignBridge) {
         var domInjectAt = 0L
         var renavigated = false
         var fallbackAt = 0L
+        var failApiDetail = ""
+        var directAttempts = 0
+        var directRetryAt = 0L
+        var captureErrorAt = 0L
+        var captureErrorDetail = ""
+        var domRenavigated = false
         // 硬看门狗独立于 evalJs 回调，到点必收尾带最后状态/页面。
         lateinit var watchdog: Runnable
         fun finish(result: Result<Boolean>) {
@@ -4980,7 +4991,8 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     " direct=" + directInjected + " dom=" + domInjected +
                     " paths=[" + bridge.capturedPaths() + "]")
                 fail("watchdog",
-                    "删除超时未确认（可能已删，去主页核对）state=" +
+                    (if (failApiDetail.isNotBlank()) failApiDetail + " " else "") +
+                        "删除超时未确认（可能已删，去主页核对）state=" +
                         lastState.ifBlank { "(空)" } +
                         " href=" + lastHref.substringBefore('?').take(80) +
                         " paths=[" + bridge.capturedPaths() + "]")
@@ -4991,6 +5003,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
             " title=" + note.title.take(20))
         fun injectDirectJs() {
             directInjected = true
+            directAttempts++
             bridge.reportStage("删除笔记 注入直调接口")
             bridge.evalJs(deleteDirectJs(note)) { receipt ->
                 bridge.reportStage("删除笔记 直调回执 " +
@@ -5008,6 +5021,7 @@ class RudaNativeApi(private val bridge: SignBridge) {
         }
         fun startDomFallback(reason: String) {
             if (domInjected || fallbackAt != 0L) return
+            if (reason.startsWith("fail-api")) failApiDetail = reason
             fallbackAt = System.currentTimeMillis()
             bridge.reportStage("删除笔记 直调失败转代点 " + reason)
             bridge.freshNavigate(
@@ -5015,6 +5029,31 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     "?source=official",
                 "delete-note:" + note.id
             )
+        }
+        // 直调失败分流：瞬态（页面被带走 fetch 中断、a1 没读到、
+        // 风控/5xx）重导航发布页重试一次；确定性失败（404/业务
+        // code）直接转代点。fail-api 详情全程保留进最终文案。
+        fun handleDirectFail(detail: String) {
+            if (fallbackAt != 0L || domInjected) return
+            captureErrorAt = 0L
+            failApiDetail = detail
+            val transient = detail.contains("err=") ||
+                detail.contains("no-a1") || detail.contains("no-subtle") ||
+                detail.contains("http=461") || detail.contains("http=471") ||
+                detail.contains("http=5")
+            if (transient && directAttempts < 2) {
+                directInjected = false
+                directRetryAt = System.currentTimeMillis()
+                lastState = ""
+                bridge.reportStage("删除笔记 直调瞬态失败重试 " + detail)
+                bridge.freshNavigate(
+                    "https://creator.xiaohongshu.com/publish/publish" +
+                        "?source=official",
+                    "delete-note:" + note.id
+                )
+            } else {
+                startDomFallback(detail)
+            }
         }
         // 轮询由 handler 自驱动续命，不等 evalJs 回调。
         // 落点选发布页（真机已证创作中心能进）：直调删除接口同源
@@ -5050,18 +5089,22 @@ class RudaNativeApi(private val bridge: SignBridge) {
                         finish(Result.success(true))
                     }
                     state.startsWith("fail-api:") ->
-                        startDomFallback(state)
+                        handleDirectFail(state)
                     state.startsWith("fail:") -> fail(
                         "delete-" + state.removePrefix("fail:")
                             .substringBefore(":"),
-                        "删除失败 " + state.removePrefix("fail:") +
+                        (if (failApiDetail.isNotBlank())
+                            failApiDetail + " " else "") +
+                            "删除失败 " + state.removePrefix("fail:") +
                             " href=" + href.substringBefore('?').take(80) +
                             " paths=[" + bridge.capturedPaths() + "]")
                     state.startsWith("clicked-confirm") -> {
                         if (confirmedAt == 0L) confirmedAt = now
                         if (now - confirmedAt > 12_000L) {
                             fail("no-response",
-                                "点了官方确认删除但无响应 " + state +
+                                (if (failApiDetail.isNotBlank())
+                                    failApiDetail + " " else "") +
+                                    "点了官方确认删除但无响应 " + state +
                                     " paths=[" + bridge.capturedPaths() + "]")
                         }
                     }
@@ -5069,9 +5112,18 @@ class RudaNativeApi(private val bridge: SignBridge) {
                         now - startedAt > 6_000L ->
                         fail("login", "创作中心要重新登录 " +
                             href.substringBefore('?'))
+                    // 截获先报错但 JS 状态没跟上：等 6s 还没 fail-api
+                    // 就按截获详情走直调失败分流，不干等看门狗。
+                    captureErrorAt != 0L && fallbackAt == 0L &&
+                        !state.startsWith("done") &&
+                        now - captureErrorAt > 6_000L ->
+                        handleDirectFail("fail-api:capture " +
+                            captureErrorDetail)
                     // 直调：进创作中心任意页即可同源发接口。
                     onCreator && !directInjected && fallbackAt == 0L &&
-                        state.isBlank() && now - startedAt > 1_500L ->
+                        state.isBlank() && now - startedAt > 1_500L &&
+                        (directRetryAt == 0L ||
+                            now - directRetryAt > 2_500L) ->
                         injectDirectJs()
                     // 代点兜底：笔记管理页到了再注入；状态残留
                     // fail-api 说明注入还没跑，注入后状态会被覆盖。
@@ -5099,15 +5151,33 @@ class RudaNativeApi(private val bridge: SignBridge) {
                             )
                         } else if (now - startedAt > 16_000L) {
                             fail("redirected",
-                                "创作中心进不去被重定向 " +
+                                (if (failApiDetail.isNotBlank())
+                                    failApiDetail + " " else "") +
+                                    "创作中心进不去被重定向 " +
                                     href.substringBefore('?').take(80) +
                                     " innerW=" + innerWidth)
                         }
                     }
+                    fallbackAt != 0L && !onCreator && href.isNotBlank() &&
+                        now - fallbackAt > 5_000L && !domRenavigated -> {
+                        domRenavigated = true
+                        domInjected = false
+                        fallbackAt = now
+                        bridge.reportStage("删除笔记 代点被重定向 " +
+                            href.substringBefore('?') +
+                            " innerW=" + innerWidth + " 重导航笔记管理")
+                        bridge.freshNavigate(
+                            "https://creator.xiaohongshu.com" +
+                                "/new/note-manager?source=official",
+                            "delete-note:" + note.id
+                        )
+                    }
                     fallbackAt != 0L && !onCreator &&
                         now - fallbackAt > 14_000L ->
                         fail("page-not-loaded",
-                            "笔记管理页没打开 " +
+                            (if (failApiDetail.isNotBlank())
+                                failApiDetail + " " else "") +
+                                "笔记管理页没打开 " +
                                 href.substringBefore('?').take(80) +
                                 " innerW=" + innerWidth +
                                 " state=" + lastState)
@@ -5151,10 +5221,21 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 if (apiError == null ||
                     apiError.kind != NativeErrorKind.TIMEOUT) {
                     if (fallbackAt == 0L && !domInjected) {
-                        startDomFallback("截获报错 " +
-                            (error.message ?: ""))
-                    } else {
-                        finish(Result.failure(error))
+                        // 不立刻转代点：等 JS fail-api 详情到齐由
+                        // poll 分流（重试/代点），详情不丢。
+                        if (captureErrorAt == 0L) {
+                            captureErrorAt = System.currentTimeMillis()
+                            captureErrorDetail =
+                                (error.message ?: "").take(100)
+                            bridge.reportStage("删除笔记 截获报错 " +
+                                captureErrorDetail)
+                        }
+                    } else if (domInjected) {
+                        finish(Result.failure(NativeApiException(
+                            NativeErrorKind.API, "delete-capture",
+                            (if (failApiDetail.isNotBlank())
+                                failApiDetail + " " else "") +
+                                (error.message ?: "删除截获报错"))))
                     }
                 }
             }
@@ -5167,9 +5248,21 @@ class RudaNativeApi(private val bridge: SignBridge) {
     // 每步探针：a1 长度/签名/HTTP/响应 code，失败回 fail-api
     // 由原生转 DOM 代点兜底，不假装成功。
     private fun deleteDirectJs(note: RudaNote): String {
+        // a1 在 creator 域 document.cookie 未必读得到（域作用域/
+        // httpOnly），原生 CookieManager 兜底传入，只报长度不报值。
+        val nativeA1 = listOf(
+            "https://creator.xiaohongshu.com",
+            "https://www.xiaohongshu.com"
+        ).firstNotNullOfOrNull { url ->
+            CookieManager.getInstance().getCookie(url)
+                ?.split(';')?.map { it.trim() }
+                ?.firstOrNull { it.startsWith("a1=") }
+                ?.removePrefix("a1=")?.takeIf { it.isNotBlank() }
+        } ?: ""
         return """
 (function(){
   var noteId=${JSONObject.quote(note.id)};
+  var nativeA1=${JSONObject.quote(nativeA1)};
   function setState(s){
     window.__rudaDeleteState=s;
     try{RudaSignBridge.onStage('删除笔记 '+s);}catch(e){}
@@ -5243,8 +5336,9 @@ class RudaNativeApi(private val bridge: SignBridge) {
     return btoa(bin);}
   (async function(){
     try{
-      var a1=cookieVal('a1');
+      var a1=cookieVal('a1')||nativeA1;
       setState('working:direct a1len='+a1.length+
+        ' a1src='+(cookieVal('a1')?'cookie':'native')+
         ' href='+location.pathname);
       if(!a1){setState('fail-api:no-a1');return;}
       if(!window.crypto||!crypto.subtle){
