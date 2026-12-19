@@ -3512,8 +3512,52 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     while (it.hasNext() && ks.size < 8) ks.add(it.next())
                     ks.joinToString("/")
                 }
+                // 深层结构探针：data 形态 + 首个对象数组的元素键名，
+                // 解析为 0 时靠它定字段形态，不再只看根部键。
+                fun shape(node: Any?, depth: Int): String {
+                    if (node == null || depth > 4) return ""
+                    if (node is JSONObject) {
+                        val ks = ArrayList<String>()
+                        val iter = node.keys()
+                        while (iter.hasNext() && ks.size < 14) {
+                            val k = iter.next()
+                            val v = node.opt(k)
+                            ks.add(k + ":" + when (v) {
+                                is JSONObject -> "obj"
+                                is JSONArray -> "arr" + v.length()
+                                is String -> "str" + v.length
+                                else -> "v"
+                            })
+                        }
+                        var extra = ""
+                        val iter2 = node.keys()
+                        while (iter2.hasNext() && extra.isEmpty()) {
+                            val v = node.opt(iter2.next())
+                            if (v is JSONArray && v.length() > 0 &&
+                                v.opt(0) is JSONObject) {
+                                extra = " elem{" + shape(v.opt(0), depth + 1) + "}"
+                            } else if (v is JSONObject) {
+                                val inner = shape(v, depth + 1)
+                                if (inner.contains("elem{")) {
+                                    extra = " " + inner
+                                }
+                            }
+                        }
+                        return ks.joinToString(",") + extra
+                    }
+                    if (node is JSONArray) {
+                        return "arr" + node.length() +
+                            if (node.length() > 0) {
+                                " elem{" + shape(node.opt(0), depth + 1) + "}"
+                            } else ""
+                    }
+                    if (node is String) return "str" + node.length
+                    return "v"
+                }
+                val dataShape = root?.opt("data")?.let { shape(it, 0) }.orEmpty()
                 cap.path + " HTTP" + cap.status + " len=" + cap.text.length +
-                    " 解析=" + parseCapture(cap).size + " keys=" + keys
+                    " 解析=" + parseCapture(cap).size + " keys=" + keys +
+                    " data[" + dataShape.take(420) + "]"
             }
         }
 
@@ -4490,6 +4534,10 @@ class RudaNativeApi(private val bridge: SignBridge) {
                 "target_user", "peer", "peer_user", "receiver",
                 "friend", "friend_info", "contact", "chat_user",
                 "opposite_user", "other_user", "member", "owner",
+                "userInfo", "fromUser", "targetUser", "peerUser",
+                "chatUser", "oppositeUser", "otherUser", "groupInfo",
+                "chatInfo", "toUser", "senderInfo", "receiverInfo",
+                "friendInfo", "memberInfo", "basic_info", "basicInfo",
                 "group", "group_info", "room", "chat_info",
                 "conversation", "session", "target", "to_user"
             )) {
@@ -4516,7 +4564,10 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     node, "title", "nickname", "name", "user_name",
                     "remark_name", "display_name", "chat_name", "group_name",
                     "groupName", "chatName", "room_name", "session_name",
-                    "conversation_name", "target_name", "peer_name"
+                    "conversation_name", "target_name", "peer_name",
+                    "nickName", "userName", "remarkName", "displayName",
+                    "targetName", "peerName", "sender_name", "senderName",
+                    "from_name", "opposite_name", "group_title"
                 ).ifBlank { user?.let { parseUser(it).name }.orEmpty() }
                     .ifBlank {
                         user?.let {
@@ -4535,12 +4586,16 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     "last_msg", "last_message_content", "preview",
                     "comment_content", "action_desc", "action",
                     "lastMessage", "latest_message", "recent_message",
-                    "preview_text", "abstract", "msg_preview"
+                    "preview_text", "abstract", "msg_preview", "msgContent",
+                    "lastMsgContent", "lastMessageContent", "messageContent",
+                    "contentText", "textContent", "digest", "subTitle",
+                    "subtitle", "last_content", "lastContent"
                 ).ifBlank {
                     nestedText(
                         node, "comment_info", "last_message", "last_msg",
                         "latest_message", "lastMessage", "recent_message",
-                        "message", "msg", "msg_info",
+                        "message", "msg", "msg_info", "lastMsg", "latestMessage",
+                        "recentMessage", "msgInfo", "commentInfo", "itemInfo",
                         "item_info", "note_info", "note"
                     )
                 })
@@ -4549,7 +4604,9 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     "session_id", "notification_id", "target_id",
                     "chatId", "conversationId", "sessionId",
                     "group_id", "groupId", "room_id", "roomId",
-                    "peer_id", "target_user_id", "friend_id"
+                    "peer_id", "target_user_id", "friend_id", "cid",
+                    "targetId", "peerId", "groupChatId", "im_chat_id",
+                    "imChatId", "unique_id", "uniqueId"
                 )
                 // 消息形态键：纯用户对象（成员/对方资料本身）没有这些
                 // 键，旧版靠 user!=null 把群成员逐个当会话冒出来；
@@ -4562,10 +4619,15 @@ class RudaNativeApi(private val bridge: SignBridge) {
                     "latest_message", "recent_message", "unread_num",
                     "unread_count", "unreadCount", "unread_msg_count",
                     "action_desc", "comment_content", "notification_id",
-                    "last_msg_time", "last_message_time", "msg_time"
+                    "last_msg_time", "last_message_time", "msg_time",
+                    "cid", "unreadMsgCount", "unreadMsgNum", "lastMsgTime",
+                    "lastMessageTime", "msgTime", "targetUser",
+                    "target_user", "peerUser", "lastMsg", "latestMessage",
+                    "msgContent", "lastMsgContent"
                 ).any { node.has(it) }
                 val looksLikeMsg = hasMsgKeys ||
-                    (user != null && summary.isNotBlank())
+                    (user != null && summary.isNotBlank()) ||
+                    (title.isNotBlank() && summary.isNotBlank())
                 if (looksLikeMsg && (title.isNotBlank() || summary.isNotBlank()) &&
                     seenIds.add(id.ifBlank { title + summary })
                 ) {
@@ -4698,6 +4760,16 @@ class RudaNativeApi(private val bridge: SignBridge) {
             } else if (node is JSONArray) {
                 if (!seen.add(node)) return
                 for (i in 0 until node.length()) walk(node.opt(i), depth + 1)
+            } else if (node is String) {
+                // data/会话字段可能是 JSON 字符串形态，解开再走。
+                val text = node.trim()
+                if (text.startsWith("{")) {
+                    runCatching { JSONObject(text) }.getOrNull()
+                        ?.let { walk(it, depth + 1) }
+                } else if (text.startsWith("[")) {
+                    runCatching { JSONArray(text) }.getOrNull()
+                        ?.let { walk(it, depth + 1) }
+                }
             }
         }
         walk(root, 0)
@@ -7315,7 +7387,8 @@ class RudaNativeApi(private val bridge: SignBridge) {
         return RudaUser(
             id = obj.optString("user_id").ifBlank { obj.optString("id") }
                 .ifBlank { obj.optString("userId") },
-            name = obj.optString("nickname").ifBlank { obj.optString("name") }
+            name = obj.optString("nickname").ifBlank { obj.optString("nickName") }
+                .ifBlank { obj.optString("name") }
                 .ifBlank { obj.optString("nick_name") }
                 .ifBlank { obj.optString("user_name") },
             avatar = normalizeRudaImageUrl(avatar)
