@@ -104,7 +104,8 @@ private fun ScreenHeader(
     backdrop: LayerBackdrop,
     title: String,
     onBack: (() -> Unit)? = null,
-    onRefresh: (() -> Unit)? = null
+    onRefresh: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null
 ) {
     val colors = rudaPageColors(state.dark, state.brandColor)
     Row(
@@ -136,6 +137,10 @@ private fun ScreenHeader(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f)
         )
+        if (trailing != null) {
+            trailing()
+            Spacer(modifier = Modifier.width(6.dp))
+        }
         if (onRefresh != null) {
             ActionPill("刷新", colors.brand) { onRefresh() }
         }
@@ -1005,6 +1010,8 @@ internal fun ProfileScreen(
     var loadToken by remember(userId) { mutableStateOf(0) }
     var loadingTab by remember(userId) { mutableStateOf("") }
     var appliedTab by remember(userId) { mutableStateOf("notes") }
+    var following by remember(userId) { mutableStateOf<Boolean?>(null) }
+    var followBusy by remember(userId) { mutableStateOf(false) }
 
     // 资料/笔记合并补齐：不完整的一路（只有昵称、无封面无 token）
     // 不能覆盖已有的头像/计数/封面，否则主页头像计数变空、封面全黑。
@@ -1136,6 +1143,10 @@ internal fun ProfileScreen(
         }
     }
 
+    LaunchedEffect(profile?.isFollowing) {
+        if (following == null) following = profile?.isFollowing
+    }
+
     // 下拉 / 重按底栏「我」刷新当前主页 tab。
     val profileListState = rememberLazyListState()
     val (profilePullModifier, profilePullHint) = rememberPullRefresh(
@@ -1152,7 +1163,49 @@ internal fun ProfileScreen(
                     state, backdrop,
                     title = "主页",
                     onBack = onBack,
-                    onRefresh = { load(tab, refresh = true) }
+                    onRefresh = { load(tab, refresh = true) },
+                    trailing = {
+                        // 他人主页右上关注/取关：官方页点按钮确认后翻态。
+                        val isFollowing = following == true
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (isFollowing) colors.selectedChip
+                                    else colors.brand
+                                )
+                                .clickable(enabled = !followBusy) {
+                                    Haptics.play(activity, Haptics.TAP)
+                                    followBusy = true
+                                    api.setFollowing(userId, !isFollowing) { result ->
+                                        followBusy = false
+                                        result.onSuccess { following = it }
+                                            .onFailure { error ->
+                                                Toast.makeText(
+                                                    activity,
+                                                    error.message ?: "关注失败",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when {
+                                    followBusy -> "处理中"
+                                    isFollowing -> "已关注"
+                                    else -> "关注"
+                                },
+                                color = if (isFollowing) {
+                                    colors.primaryText
+                                } else Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 )
             }
         }

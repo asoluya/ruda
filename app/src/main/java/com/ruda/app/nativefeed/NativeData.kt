@@ -223,7 +223,9 @@ data class RudaProfile(
     val followingCount: String = "",
     val followerCount: String = "",
     val likedCount: String = "",
-    val isSelf: Boolean = false
+    val isSelf: Boolean = false,
+    // 是否已关注（他人主页）：null=未知，按钮先按关注显示、点后以官方页为准。
+    val isFollowing: Boolean? = null
 )
 
 
@@ -419,7 +421,8 @@ object PageCache {
                 followingCount = obj.optString("following"),
                 followerCount = obj.optString("follower"),
                 likedCount = obj.optString("liked"),
-                isSelf = obj.optBoolean("isSelf")
+                isSelf = obj.optBoolean("isSelf"),
+                isFollowing = if (obj.has("isFollowing")) obj.optBoolean("isFollowing") else null
             )
         }.getOrNull() ?: return null
         if (profile.user.name.isBlank() && profile.user.avatar.isBlank()) return null
@@ -453,6 +456,7 @@ object PageCache {
             .put("avatar", merged.user.avatar).put("redId", merged.redId)
             .put("desc", merged.desc).put("following", merged.followingCount)
             .put("follower", merged.followerCount).put("liked", merged.likedCount)
+                .put("isFollowing", merged.isFollowing)
             .put("isSelf", merged.isSelf)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("profile_" + userId, obj.toString())
@@ -4938,7 +4942,22 @@ class RudaNativeApi(private val bridge: SignBridge) {
                                 followingCount = following,
                                 followerCount = follower,
                                 likedCount = liked,
-                                isSelf = expectedRedId.isNotBlank()
+                                isSelf = expectedRedId.isNotBlank(),
+                                isFollowing = when {
+                                    node.has("is_following") ->
+                                        node.optBoolean("is_following")
+                                    node.has("isFollowing") ->
+                                        node.optBoolean("isFollowing")
+                                    node.has("followed") ->
+                                        node.optBoolean("followed")
+                                    node.opt("following") is Boolean ->
+                                        node.optBoolean("following")
+                                    node.has("follow_status") ->
+                                        node.optInt("follow_status") > 0
+                                    node.has("followStatus") ->
+                                        node.optInt("followStatus") > 0
+                                    else -> null
+                                }
                             )
                         }
                     }
@@ -4973,6 +4992,125 @@ class RudaNativeApi(private val bridge: SignBridge) {
     fun setCollected(note: RudaNote, collected: Boolean, onDone: (Result<Boolean>) -> Unit) {
         markUserCall()
         clickOfficial(note, "collect", collected, onDone = onDone)
+    }
+
+    // 关注/取关：导航官方主页点关注按钮（官方自己发请求），
+    // DOM 文案变化确认；取关弹确认框时再点「取消关注」。
+    fun setFollowing(userId: String, target: Boolean, onDone: (Result<Boolean>) -> Unit) {
+        markUserCall()
+        val label = if (target) "关注" else "取关"
+        if (!writeInFlight.add("follow")) {
+            onDone(Result.failure(NativeApiException(
+                NativeErrorKind.API, "busy", "上一条关注还在处理")))
+            return
+        }
+        val handler = Handler(Looper.getMainLooper())
+        val startedAt = System.currentTimeMillis()
+        var done = false
+        fun finish(result: Result<Boolean>) {
+            if (done) return
+            done = true
+            writeInFlight.remove("follow")
+            onDone(result)
+        }
+        fun poll() {
+            if (done) return
+            bridge.evalJs("window.__rudaFollowState||''") { state ->
+                if (done) return@evalJs
+                when {
+                    state == "already" || state == "dom-changed" -> {
+                        bridge.reportStage(label + " DOM确认 " + state)
+                        finish(Result.success(target))
+                    }
+                    state.startsWith("fail:") -> finish(Result.failure(
+                        NativeApiException(NativeErrorKind.API, "follow",
+                            label + "失败 " + state.removePrefix("fail:") +
+                                " paths=[" + bridge.capturedPaths() + "]")))
+                    System.currentTimeMillis() - startedAt > 18_000L ->
+                        finish(Result.failure(NativeApiException(
+                            NativeErrorKind.API, "timeout",
+                            label + "超时 state=" + state)))
+                    else -> handler.postDelayed({ poll() }, 800L)
+                }
+            }
+        }
+        bridge.freshNavigate(
+            "https://www.xiaohongshu.com/user/profile/" + userId,
+            "profile:" + userId
+        )
+        handler.postDelayed({
+            bridge.evalJs(followJs(target))
+            handler.postDelayed({ poll() }, 900L)
+        }, 2_500L)
+    }
+
+    private fun followJs(target: Boolean): String {
+        return """
+(function(){
+  var target=${'$'}{if (target) "true" else "false"};
+  function setState(s){window.__rudaFollowState=s;
+    try{RudaSignBridge.onStage('关注 '+s);}catch(e){}}
+  setState('working');
+  function visible(el){if(!el)return false;
+    var r=el.getBoundingClientRect();
+    if(r.width<=0||r.height<=0||r.bottom<=0||r.top>window.innerHeight)return false;
+    var st=getComputedStyle(el);
+    return st.display!=='none'&&st.visibility!=='hidden';}
+  function fire(el){
+    ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
+      try{el.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true}));}catch(e){}
+    });
+    try{el.click();}catch(e){}
+  }
+  function findBtn(){
+    var texts=['关注','已关注','互相关注','回关'];
+    var best=null,bestArea=1e18;
+    var nodes=document.querySelectorAll('button,a,div,span');
+    for(var i=0;i<nodes.length;i++){
+      var el=nodes[i];
+      if(!visible(el))continue;
+      var t=(el.innerText||el.textContent||'').trim();
+      if(texts.indexOf(t)<0)continue;
+      var r=el.getBoundingClientRect();
+      var area=r.width*r.height;
+      if(area<bestArea){bestArea=area;best={el:el,text:t};}
+    }
+    return best;
+  }
+  function isFollowingText(t){return t==='已关注'||t==='互相关注';}
+  var tries=0;
+  function attempt(){
+    tries++;
+    var found=findBtn();
+    if(!found){
+      if(tries<10){setTimeout(attempt,700);}
+      else setState('fail:notfound');
+      return;
+    }
+    if(isFollowingText(found.text)===target){setState('already');return;}
+    fire(found.el);
+    setTimeout(function(){
+      // 取关确认框：点「取消关注」确认钮。
+      if(!target){
+        var nodes=document.querySelectorAll('button,a,div,span');
+        for(var i=0;i<nodes.length;i++){
+          var el=nodes[i];
+          if(!visible(el))continue;
+          var t=(el.innerText||el.textContent||'').trim();
+          if(t==='取消关注'){fire(el);break;}
+        }
+      }
+      setTimeout(function(){
+        var now=findBtn();
+        if(now&&isFollowingText(now.text)===target)setState('dom-changed');
+        else if(tries<4)attempt();
+        else setState('fail:nochange '+(now?now.text:'none'));
+      },1200);
+    },900);
+  }
+  attempt();
+})();
+"""
     }
 
     // 自己笔记判定：作者 id 与 user/me 校验过的本人 uid 一致。
